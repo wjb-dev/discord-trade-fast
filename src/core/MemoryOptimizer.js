@@ -634,6 +634,335 @@ class MemoryOptimizer {
 
         logger.info('MemoryOptimizer shutdown completed');
     }
+
+    // Add these missing methods to your MemoryOptimizer.js class
+// Insert these methods into the MemoryOptimizer class after the optimizeArrayStructures method
+
+    /**
+     * Optimize ChatHistoryManager data structures
+     * @param {Object} component - ChatHistoryManager component
+     * @param {string} level - Optimization level
+     */
+    optimizeChatHistory(component, level) {
+        const maxChannels = level === 'aggressive' ? 50 : 100;
+        const maxMessagesPerChannel = level === 'aggressive' ? 500 : 1000;
+        const maxAnalysisAge = level === 'aggressive' ? 300000 : 600000; // 5-10 minutes
+
+        try {
+            // Optimize main chat history storage
+            if (component.chatHistory instanceof Map) {
+                // Remove least active channels if over limit
+                if (component.chatHistory.size > maxChannels) {
+                    const channelActivity = Array.from(component.chatHistory.entries())
+                        .map(([channelId, messages]) => ({
+                            channelId,
+                            activity: Array.isArray(messages) ? messages.length : 0,
+                            lastMessage: Array.isArray(messages) && messages.length > 0 ?
+                                Math.max(...messages.map(m => m.timestamp || 0)) : 0
+                        }))
+                        .sort((a, b) => (b.activity + b.lastMessage) - (a.activity + a.lastMessage));
+
+                    const toRemove = channelActivity.slice(maxChannels);
+                    toRemove.forEach(({ channelId }) => {
+                        component.chatHistory.delete(channelId);
+                    });
+
+                    if (this.options.enableLogging) {
+                        logger.debug(`ChatHistory: Removed ${toRemove.length} inactive channels`);
+                    }
+                }
+
+                // Trim message history per channel
+                let totalMessagesTrimmed = 0;
+                for (const [channelId, messages] of component.chatHistory.entries()) {
+                    if (Array.isArray(messages) && messages.length > maxMessagesPerChannel) {
+                        const before = messages.length;
+                        // Keep most recent messages
+                        messages.splice(0, messages.length - maxMessagesPerChannel);
+                        totalMessagesTrimmed += before - messages.length;
+                    }
+                }
+
+                if (totalMessagesTrimmed > 0 && this.options.enableLogging) {
+                    logger.debug(`ChatHistory: Trimmed ${totalMessagesTrimmed} old messages`);
+                }
+            }
+
+            // Optimize context analysis cache
+            if (component.contextAnalysis instanceof Map) {
+                const now = Date.now();
+                let removedAnalyses = 0;
+
+                for (const [channelId, analysis] of component.contextAnalysis.entries()) {
+                    if (!analysis || now - (analysis.timestamp || 0) > maxAnalysisAge) {
+                        component.contextAnalysis.delete(channelId);
+                        removedAnalyses++;
+                    }
+                }
+
+                if (removedAnalyses > 0 && this.options.enableLogging) {
+                    logger.debug(`ChatHistory: Removed ${removedAnalyses} stale analyses`);
+                }
+            }
+
+            // Optimize message index if it exists
+            if (component.messageIndex instanceof Map) {
+                const maxIndexEntries = level === 'aggressive' ? 1000 : 2000;
+                this.optimizeMap(component.messageIndex, 'messageIndex', maxIndexEntries);
+            }
+
+            // Optimize user activity tracking
+            if (component.userActivity instanceof Map) {
+                const maxUserEntries = level === 'aggressive' ? 200 : 500;
+                this.optimizeMap(component.userActivity, 'userActivity', maxUserEntries);
+            }
+
+        } catch (error) {
+            if (this.options.enableLogging) {
+                logger.warn('ChatHistory optimization failed:', error.message);
+            }
+        }
+    }
+
+    /**
+     * Optimize AIProcessor data structures
+     * @param {Object} component - AIProcessor component
+     * @param {string} level - Optimization level
+     */
+    optimizeAIProcessor(component, level) {
+        const maxExpandableResponses = level === 'aggressive' ? 25 : 50;
+        const maxChannelExpandables = level === 'aggressive' ? 20 : 40;
+        const maxCacheEntries = level === 'aggressive' ? 100 : 200;
+        const maxResponseAge = level === 'aggressive' ? 300000 : 600000; // 5-10 minutes
+
+        try {
+            // Optimize expandable responses storage
+            if (component.expandableResponses instanceof Map) {
+                const now = Date.now();
+                let removedResponses = 0;
+
+                // Remove by age first
+                for (const [messageId, data] of component.expandableResponses.entries()) {
+                    if (!data || now - (data.timestamp || 0) > maxResponseAge) {
+                        component.expandableResponses.delete(messageId);
+                        removedResponses++;
+                    }
+                }
+
+                // Remove by size if still too large
+                if (component.expandableResponses.size > maxExpandableResponses) {
+                    const entries = Array.from(component.expandableResponses.entries())
+                        .sort((a, b) => (a[1]?.timestamp || 0) - (b[1]?.timestamp || 0)); // Oldest first
+
+                    const toRemove = entries.slice(0, component.expandableResponses.size - maxExpandableResponses);
+                    toRemove.forEach(([messageId]) => {
+                        component.expandableResponses.delete(messageId);
+                        removedResponses++;
+                    });
+                }
+
+                if (removedResponses > 0 && this.options.enableLogging) {
+                    logger.debug(`AIProcessor: Removed ${removedResponses} old expandable responses`);
+                }
+            }
+
+            // Optimize channel expandables tracking
+            if (component.channelExpandables instanceof Map) {
+                let optimizedChannels = 0;
+
+                for (const [channelId, messageIds] of component.channelExpandables.entries()) {
+                    if (Array.isArray(messageIds)) {
+                        const before = messageIds.length;
+
+                        // Remove invalid message IDs (not in expandableResponses)
+                        const validIds = messageIds.filter(id =>
+                            component.expandableResponses?.has(id)
+                        );
+
+                        // Keep only recent entries
+                        const recentIds = validIds.slice(-10);
+
+                        if (recentIds.length !== before) {
+                            component.channelExpandables.set(channelId, recentIds);
+                            optimizedChannels++;
+                        }
+                    }
+                }
+
+                // Remove channels with no expandables
+                if (component.channelExpandables.size > maxChannelExpandables) {
+                    const channelsByActivity = Array.from(component.channelExpandables.entries())
+                        .sort((a, b) => (b[1]?.length || 0) - (a[1]?.length || 0));
+
+                    const toRemove = channelsByActivity.slice(maxChannelExpandables);
+                    toRemove.forEach(([channelId]) => {
+                        component.channelExpandables.delete(channelId);
+                    });
+
+                    optimizedChannels += toRemove.length;
+                }
+
+                if (optimizedChannels > 0 && this.options.enableLogging) {
+                    logger.debug(`AIProcessor: Optimized ${optimizedChannels} channel expandables`);
+                }
+            }
+
+            // Optimize cache manager if present
+            if (component.cacheManager && component.cacheManager.cache instanceof Map) {
+                this.optimizeMap(component.cacheManager.cache, 'aiCache', maxCacheEntries);
+            }
+
+            // Optimize prompt templates cache if present
+            if (component.promptTemplates && component.promptTemplates.cache instanceof Map) {
+                const maxPromptCache = level === 'aggressive' ? 20 : 50;
+                this.optimizeMap(component.promptTemplates.cache, 'promptTemplatesCache', maxPromptCache);
+            }
+
+            // Optimize tool orchestrator state if present
+            if (component.toolOrchestrator) {
+                this.optimizeToolOrchestrator(component.toolOrchestrator, level);
+            }
+
+        } catch (error) {
+            if (this.options.enableLogging) {
+                logger.warn('AIProcessor optimization failed:', error.message);
+            }
+        }
+    }
+
+    /**
+     * Optimize ContextManager data structures
+     * @param {Object} component - ContextManager component
+     * @param {string} level - Optimization level
+     */
+    optimizeContextManager(component, level) {
+        const maxConversationThreads = level === 'aggressive' ? 30 : 60;
+        const maxTopicTransitions = level === 'aggressive' ? 50 : 100;
+        const maxContextCache = level === 'aggressive' ? 100 : 200;
+        const maxThreadAge = level === 'aggressive' ? 3600000 : 7200000; // 1-2 hours
+        const maxPatternHistory = level === 'aggressive' ? 500 : 1000;
+
+        try {
+            // Optimize conversation threads
+            if (component.conversationThreads instanceof Map) {
+                const now = Date.now();
+                let removedThreads = 0;
+
+                // Remove old threads
+                for (const [channelId, thread] of component.conversationThreads.entries()) {
+                    if (!thread || now - (thread.lastActivity || thread.timestamp || 0) > maxThreadAge) {
+                        component.conversationThreads.delete(channelId);
+                        removedThreads++;
+                    }
+                }
+
+                // Remove by size if still too large
+                if (component.conversationThreads.size > maxConversationThreads) {
+                    const threadsByActivity = Array.from(component.conversationThreads.entries())
+                        .sort((a, b) => (b[1]?.lastActivity || 0) - (a[1]?.lastActivity || 0));
+
+                    const toRemove = threadsByActivity.slice(maxConversationThreads);
+                    toRemove.forEach(([channelId]) => {
+                        component.conversationThreads.delete(channelId);
+                        removedThreads++;
+                    });
+                }
+
+                if (removedThreads > 0 && this.options.enableLogging) {
+                    logger.debug(`ContextManager: Removed ${removedThreads} old conversation threads`);
+                }
+            }
+
+            // Optimize topic transitions
+            if (component.topicTransitions instanceof Map) {
+                this.optimizeMap(component.topicTransitions, 'topicTransitions', maxTopicTransitions);
+            }
+
+            // Optimize enhanced context cache
+            if (component.enhancedContextCache instanceof Map) {
+                this.optimizeMap(component.enhancedContextCache, 'enhancedContextCache', maxContextCache);
+            }
+
+            // Optimize pattern recognition data
+            if (component.conversationalPatterns instanceof Map) {
+                const maxPatterns = level === 'aggressive' ? 200 : 400;
+                this.optimizeMap(component.conversationalPatterns, 'conversationalPatterns', maxPatterns);
+            }
+
+            // Optimize user behavior tracking
+            if (component.userBehaviorPatterns instanceof Map) {
+                const maxUserPatterns = level === 'aggressive' ? 100 : 200;
+                this.optimizeMap(component.userBehaviorPatterns, 'userBehaviorPatterns', maxUserPatterns);
+            }
+
+            // Optimize temporal context data
+            if (component.temporalContext instanceof Map) {
+                const maxTemporalEntries = level === 'aggressive' ? 50 : 100;
+                this.optimizeMap(component.temporalContext, 'temporalContext', maxTemporalEntries);
+            }
+
+            // Optimize pattern history arrays
+            if (Array.isArray(component.patternHistory) && component.patternHistory.length > maxPatternHistory) {
+                const before = component.patternHistory.length;
+                component.patternHistory = component.patternHistory.slice(-maxPatternHistory);
+
+                if (this.options.enableLogging) {
+                    logger.debug(`ContextManager: Trimmed pattern history from ${before} to ${component.patternHistory.length}`);
+                }
+            }
+
+            // Optimize relationship matrices if present
+            if (component.topicRelationships instanceof Map) {
+                const maxRelationships = level === 'aggressive' ? 300 : 600;
+                this.optimizeMap(component.topicRelationships, 'topicRelationships', maxRelationships);
+            }
+
+        } catch (error) {
+            if (this.options.enableLogging) {
+                logger.warn('ContextManager optimization failed:', error.message);
+            }
+        }
+    }
+
+    /**
+     * Optimize ToolOrchestrator data structures
+     * @param {Object} toolOrchestrator - ToolOrchestrator component
+     * @param {string} level - Optimization level
+     */
+    optimizeToolOrchestrator(toolOrchestrator, level) {
+        const maxWorkflowHistory = level === 'aggressive' ? 50 : 100;
+        const maxToolResults = level === 'aggressive' ? 30 : 60;
+
+        try {
+            // Optimize workflow execution history
+            if (toolOrchestrator.workflowHistory instanceof Map) {
+                this.optimizeMap(toolOrchestrator.workflowHistory, 'workflowHistory', maxWorkflowHistory);
+            }
+
+            // Optimize tool execution results cache
+            if (toolOrchestrator.toolResults instanceof Map) {
+                this.optimizeMap(toolOrchestrator.toolResults, 'toolResults', maxToolResults);
+            }
+
+            // Optimize performance metrics
+            if (Array.isArray(toolOrchestrator.performanceMetrics)) {
+                const maxMetrics = level === 'aggressive' ? 200 : 500;
+                if (toolOrchestrator.performanceMetrics.length > maxMetrics) {
+                    const before = toolOrchestrator.performanceMetrics.length;
+                    toolOrchestrator.performanceMetrics = toolOrchestrator.performanceMetrics.slice(-maxMetrics);
+
+                    if (this.options.enableLogging) {
+                        logger.debug(`ToolOrchestrator: Trimmed performance metrics from ${before} to ${maxMetrics}`);
+                    }
+                }
+            }
+
+        } catch (error) {
+            if (this.options.enableLogging) {
+                logger.warn('ToolOrchestrator optimization failed:', error.message);
+            }
+        }
+    }
 }
 
 module.exports = MemoryOptimizer;

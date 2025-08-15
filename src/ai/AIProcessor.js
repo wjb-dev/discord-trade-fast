@@ -5,9 +5,9 @@ const { HumanMessage, AIMessage, ToolMessage, SystemMessage } = require('@langch
 const config = require('../config');
 const logger = require('../core/Logger');
 const PromptTemplates = require('./templates/PromptTemplates');
-const { buildMarketDataTools } = require('./tools/marketDataTools');
-const ToolOrchestrator = require('./ToolOrchestrator');
-const { buildDiscordTools } = require('./tools/discordTools');
+const { buildMarketDataTools } = require('./tools/market/marketDataTools');
+const ToolOrchestrator = require('./tools/ToolOrchestrator');
+const { buildDiscordTools } = require('./tools/discord/discordTools');
 const CacheManager = require('../core/CacheManager');
 const ContextManager = require('./ContextManager');
 
@@ -41,7 +41,7 @@ class AIProcessor {
             : { tools: [], toolsByName: {} };
 
         // Tavily web search tool
-        const { buildWebSearchTool } = require('./tools/webSearchTools');
+        const { buildWebSearchTool } = require('./tools/web/webSearchTools');
         const webSearch = buildWebSearchTool({
             apiKey: deps.tavilyApiKey || process.env.TAVILY_API_KEY,
             endpoint: deps.tavilyEndpoint || process.env.TAVILY_BASE_URL,
@@ -240,7 +240,7 @@ class AIProcessor {
             console.log('Tools used:', result.toolsUsed);
 
             // Generate expansion if needed
-            if (responseType === 'brief' && result.success && result.content && result.content.length < 400 && query && messageId) {
+            if (responseType !== 'brief' && result.success && result.content && result.content.length < 400 && query && messageId) {
                 console.log('🔄 GENERATING EXPANSION...');
                 try {
                     const expandedContent = await this.generateExpansion(query, enhancedContext, chatContext);
@@ -307,7 +307,7 @@ class AIProcessor {
         // Brief for follow-ups if context is clear
         if (conversational.isFollowUp && conversational.ongoingTopics?.length > 0) {
             logger.debug('Response type: brief (follow-up with context)');
-            return 'brief';
+            return 'detailed';
         }
 
         // Detailed during low activity periods for better engagement
@@ -887,55 +887,6 @@ Do NOT say there's nothing to expand on - analyze the conversation and provide d
     }
 
     /**
-     * Generate trading insights from chat history
-     * @param {Array} messages - Chat messages
-     * @param {string} channelName - Channel name
-     * @param {Object} context - Additional context
-     * @returns {Object} - Insights result
-     */
-    async generateInsights(messages, channelName, context = {}) {
-        try {
-            if (messages.length === 0) {
-                return {
-                    success: false,
-                    error: 'No messages to analyze',
-                };
-            }
-
-            const chatHistory = this.formatChatHistoryForAnalysis(messages, channelName);
-            const prompt = this.promptTemplates.getInsightsPrompt({
-                chatHistory,
-                channelName,
-                context: JSON.stringify(context),
-                isTestContent: this.isTestContent(messages),
-            });
-
-            const response = await this.model.invoke([new SystemMessage(this.getSystemMessage()), new HumanMessage(prompt)]);
-
-            return {
-                success: true,
-                content: response.content,
-                metadata: {
-                    messagesAnalyzed: messages.length,
-                    timespan: {
-                        start: messages[0]?.timestamp,
-                        end: messages[messages.length - 1]?.timestamp,
-                    },
-                    channelName,
-                    participants: [...new Set(messages.map((m) => m.author))].length,
-                    isTestContent: this.isTestContent(messages),
-                },
-            };
-        } catch (error) {
-            logger.error('Chat insights generation failed:', error);
-            return {
-                success: false,
-                error: 'Failed to generate chat insights. Please try again.',
-            };
-        }
-    }
-
-    /**
      * Generate periodic market insights
      * @param {Object} chatContext - Recent chat context
      * @returns {Object|null} - Insight or null
@@ -982,17 +933,6 @@ Do NOT say there's nothing to expand on - analyze the conversation and provide d
      * @param {string} channelName - Channel name
      * @returns {string} - Formatted chat history
      */
-
-    /**
-     * Check if messages are test content
-     * @param {Array} messages - Array of messages
-     * @returns {boolean} - True if test content
-     */
-    isTestContent(messages) {
-        return messages.every(
-            (msg) => msg.content.length < 10 || ['hello', 'test', 'this', 'is', 'a'].includes(msg.content.toLowerCase())
-        );
-    }
 
     /**
      * Start cleanup timer for expandable responses

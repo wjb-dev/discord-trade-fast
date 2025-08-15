@@ -93,6 +93,8 @@ class MessageHandler {
 
             const chatContext = this.chatHistoryManager.analyzeRecentChat(message.channel.id);
 
+            console.log("CHAT CONTEXT::" + chatContext)
+
             await this.processAIQuery(message, query, context, chatContext);
 
         } catch (error) {

@@ -1,10 +1,15 @@
 // src/core/QueryBatcher.js - Performance optimization through query batching
 const logger = require('./Logger');
 const {SystemMessage, HumanMessage} = require("@langchain/core/messages");
+const PromptTemplates = require('../ai/templates/PromptTemplates');
+const SystemMessages = require('../ai/templates/SystemMessages');
+
 
 class QueryBatcher {
     constructor(aiProcessor, options = {}) {
         this.aiProcessor = aiProcessor;
+        this.promptTemplates = new PromptTemplates;
+        this.systemMessages = new SystemMessages;
 
         // Configuration
         this.batchSize = options.batchSize || 3;
@@ -56,7 +61,6 @@ class QueryBatcher {
         if (!this.enableBatching || this.isUrgentQuery(query, context)) {
             return await this.aiProcessor.processQuery(query, channelId, messageId, context, chatContext);
         }
-
         // Add to batch queue
         return new Promise((resolve, reject) => {
             const queryItem = {
@@ -70,7 +74,6 @@ class QueryBatcher {
                 timestamp: Date.now(),
                 urgency: this.calculateUrgency(query, context)
             };
-
             this.pendingQueries.push(queryItem);
             this.scheduleProcessing();
         });
@@ -634,6 +637,17 @@ class QueryBatcher {
     }
 
     /**
+     * Check if messages are test content
+     * @param {Array} messages - Array of messages
+     * @returns {boolean} - True if test content
+     */
+    isTestContent(messages) {
+        return messages.every(
+            (msg) => msg.content.length < 10 || ['hello', 'test', 'this', 'is', 'a'].includes(msg.content.toLowerCase())
+        );
+    }
+
+    /**
      * Generate trading insights from chat history
      * @param {Array} messages - Chat messages
      * @param {string} channelName - Channel name
@@ -657,7 +671,7 @@ class QueryBatcher {
                 isTestContent: this.isTestContent(messages),
             });
 
-            const response = await this.model.invoke([new SystemMessage(this.getSystemMessage()), new HumanMessage(prompt)]);
+            const response = await this.aiProcessor.model.invoke([new SystemMessage(this.systemMessages.getSystemMessage()), new HumanMessage(prompt)]);
 
             return {
                 success: true,

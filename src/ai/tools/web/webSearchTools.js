@@ -1,7 +1,7 @@
 const axios = require('axios');
 const { z } = require('zod');
 const { DynamicStructuredTool } = require('@langchain/core/tools');
-const logger = require('../../core/Logger');
+const logger = require('../../../core/Logger');
 
 
 function buildWebSearchTool(opts = {}) {

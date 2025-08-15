@@ -1,14 +1,14 @@
 // src/ai/tools/discordTools.js
 const { tool } = require('@langchain/core/tools');
 const { z } = require('zod');
-const logger = require('../../core/Logger');
+const logger = require('../../../core/Logger');
 
 /**
  * Build Discord-related tools for the AI model
  * @param {Object} deps - Dependencies
- * @param {import('../../discord/DiscordClient')} deps.discordClient - Discord client
- * @param {import('../../trading/ChatHistoryManager')} deps.chatHistoryManager - Chat history manager
- * @param {import('../../trading/ContextAnalyzer')} deps.contextAnalyzer - Context analyzer
+ * @param {import('../../../discord/DiscordClient')} deps.discordClient - Discord client
+ * @param {import('../../../trading/ChatHistoryManager')} deps.chatHistoryManager - Chat history manager
+ * @param {import('../../../trading/ContextAnalyzer')} deps.contextAnalyzer - Context analyzer
  * @returns {Object} - Tools and tool map
  */
 function buildDiscordTools(deps = {}) {

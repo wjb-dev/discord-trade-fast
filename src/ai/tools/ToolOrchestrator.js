@@ -1,5 +1,5 @@
 // src/ai/ToolOrchestrator.js
-const logger = require('../core/Logger');
+const logger = require('../../core/Logger');
 
 class ToolOrchestrator {
     constructor(aiProcessor) {

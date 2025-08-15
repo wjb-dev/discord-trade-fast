@@ -1,5 +1,5 @@
 // src/ai/PromptTemplates.js - Updated getBriefPrompt method
-const {getInsightsPrompt} = require("./prompts/Insights");
+const {useInsightsPrompt} = require("./prompts/Insights");
 
 class PromptTemplates {
     constructor() {
@@ -105,7 +105,9 @@ ${this.baseGuidelines}`;
      * @param {Object} data - Template data
      * @returns {string} - Formatted prompt
      */
-    import getInsightsPrompt
+    getInsightsPrompt(data) {
+        return useInsightsPrompt(data);
+    }
 
     /**
      * Get periodic insight prompt template

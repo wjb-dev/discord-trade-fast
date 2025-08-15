@@ -3,7 +3,7 @@
  * @param {Object} data - Template data
  * @returns {string} - Formatted prompt
  */
-export function getInsightsPrompt(data) {
+function useInsightsPrompt(data) {
     if (data.isTestContent) {
         return `You are analyzing a Discord chat history that appears to be test messages.
 
@@ -30,3 +30,5 @@ Provide analysis including:
 Keep the analysis professional, actionable, and focused on trading/investment insights. Always include appropriate risk disclaimers.
 ${this.baseGuidelines}`;
 }
+
+module.exports = { useInsightsPrompt };
