@@ -1,5 +1,6 @@
 // src/core/QueryBatcher.js - Performance optimization through query batching
 const logger = require('./Logger');
+const constants = require('../config/constants');
 const {SystemMessage, HumanMessage} = require("@langchain/core/messages");
 const PromptTemplates = require('../ai/templates/PromptTemplates');
 const SystemMessages = require('../ai/templates/SystemMessages');
@@ -271,7 +272,7 @@ class QueryBatcher {
 
         // Check time proximity (within 5 seconds)
         const timeDiff = Math.abs(item1.timestamp - item2.timestamp);
-        if (timeDiff > 5000) return false;
+        if (timeDiff > constants.TIME.FIVE_SECONDS) return false;
 
         // Check semantic similarity
         return this.calculateSemanticSimilarity(item1.query, item2.query) > 0.7;

@@ -1,4 +1,11 @@
 const {SlashCommandBuilder, REST, Routes} = require("discord.js");
+const constants = require('./src/config/constants');
+
+// Initialize command storage
+const commands = new Map();
+const requestCounts = new Map();
+const userCooldowns = new Map();
+
 module.exports = {
     setupCommands() {
         // TODO(commands): Add /setup wizard, /watch, /alert, /levels, /calendar, /earnings, /news, /journal.
@@ -41,7 +48,7 @@ module.exports = {
             description: 'Analyze recent chat history for trading insights and themes',
             options: [{
                 name: 'messages',
-                description: `Number of recent messages to analyze (default: 50, max: ${config.maxInsightsMessages})`,
+                description: `Number of recent messages to analyze (default: 50, max: ${constants.DISCORD.MAX_INSIGHTS_MESSAGES})`,
                 type: 4, // INTEGER
                 required: false
             }, {
@@ -75,38 +82,38 @@ module.exports = {
             const rest = new REST({ version: '10' }).setToken(process.env.DISCORD_TOKEN);
             const commandData = Array.from(commands.values()).map(cmd => cmd.builder.toJSON());
 
-            logger.info(`Deploying ${commandData.length} application commands...`);
+            console.log(`Deploying ${commandData.length} application commands...`);
 
-            if (config.environment === 'development' && process.env.GUILD_ID) {
+            if (process.env.NODE_ENV === 'development' && process.env.GUILD_ID) {
                 await rest.put(
                     Routes.applicationGuildCommands(process.env.CLIENT_ID, process.env.GUILD_ID),
                     { body: commandData }
                 );
-                logger.info('Successfully deployed guild commands!');
+                console.log('Successfully deployed guild commands!');
             } else {
                 await rest.put(
                     Routes.applicationCommands(process.env.CLIENT_ID),
                     { body: commandData }
                 );
-                logger.info('Successfully deployed global commands!');
+                console.log('Successfully deployed global commands!');
             }
         } catch (error) {
             // TODO(retry): Implement limited retries with backoff on Discord rate limit errors.
-            logger.error('Failed to deploy commands:', error);
+            console.error('Failed to deploy commands:', error);
         }
     },
 
     // Rate limiting check
     checkRateLimit(userId) {
         const now = Date.now();
-        const userRequests = requestCounts.get(userId) || { count: 0, resetTime: now + 60000 };
+        const userRequests = requestCounts.get(userId) || { count: 0, resetTime: now + constants.TIME.ONE_MINUTE };
 
         if (now > userRequests.resetTime) {
             userRequests.count = 0;
-            userRequests.resetTime = now + 60000;
+            userRequests.resetTime = now + constants.TIME.ONE_MINUTE;
         }
 
-        if (userRequests.count >= config.maxRequestsPerMinute) {
+        if (userRequests.count >= constants.RATE_LIMITS.MAX_REQUESTS_PER_MINUTE) {
             return false;
         }
 
@@ -121,10 +128,10 @@ module.exports = {
         const now = Date.now();
 
         if (cooldownEnd && now < cooldownEnd) {
-            return Math.ceil((cooldownEnd - now) / 1000);
+            return Math.ceil((cooldownEnd - now) / constants.TIME.ONE_SECOND);
         }
 
-        userCooldowns.set(userId, now + config.cooldownTime);
+        userCooldowns.set(userId, now + constants.RATE_LIMITS.COOLDOWN_TIME);
         return 0;
     },
 
@@ -133,13 +140,13 @@ module.exports = {
             this.cleanupExpandableResponses();
             this.cleanupChatHistory();
             // TODO(cache): Add periodic cache pruning and eviction stats logging.
-        }, 60000); // Every minute
+        }, constants.TIME.ONE_MINUTE); // Every minute
     },
 
     cleanupExpandableResponses() {
         const now = Date.now();
         for (const [messageId, data] of this.expandableResponses.entries()) {
-            if (now - data.timestamp > config.expandableResponseTTL) {
+            if (now - data.timestamp > constants.CACHE_TTL.EXPANDABLE_RESPONSES) {
                 this.expandableResponses.delete(messageId);
             }
         }
@@ -147,8 +154,8 @@ module.exports = {
 
     cleanupChatHistory() {
         for (const [channelId, history] of this.chatHistory.entries()) {
-            if (history.length > config.maxHistoryPerChannel) {
-                history.splice(0, history.length - config.maxHistoryPerChannel);
+            if (history.length > constants.MEMORY.MAX_MESSAGES_PER_CHANNEL) {
+                history.splice(0, history.length - constants.MEMORY.MAX_MESSAGES_PER_CHANNEL);
             }
         }
     },
@@ -169,7 +176,7 @@ module.exports = {
         });
 
         // Maintain size limit
-        if (history.length > config.maxHistoryPerChannel) {
+        if (history.length > constants.MEMORY.MAX_MESSAGES_PER_CHANNEL) {
             history.shift();
         }
 
@@ -177,7 +184,7 @@ module.exports = {
     },
 
     // Analyze recent chat for trading context
-    analyzeRecentChat(channelId, lookbackMessages = config.contextLookback) {
+    analyzeRecentChat(channelId, lookbackMessages = constants.CONTEXT.CONTEXT_LOOKBACK) {
         const history = this.chatHistory.get(channelId) || [];
         const recent = history
             .filter(msg => !msg.isBot)

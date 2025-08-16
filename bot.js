@@ -2,6 +2,7 @@
 const TradingBot = require('./src/TradingBot');
 const config = require('./src/config');
 const logger = require('./src/core/Logger');
+const constants = require('./src/config/constants');
 
 /**
  * Main application class
@@ -17,9 +18,8 @@ class TradingBotApplication {
      */
     async start() {
         try {
-            logger.info('🚀 Starting Discord Trading Bot Application...');
-            logger.info(`Environment: ${config.get('app.environment')}`);
-            logger.info(`Log Level: ${config.get('app.logLevel')}`);
+            // Validate environment variables early
+            this.validateEnvironmentVariables();
 
             // Display configuration summary (no secrets)
             this.logConfigurationSummary();
@@ -27,11 +27,13 @@ class TradingBotApplication {
             // Create and start the bot
             this.bot = new TradingBot();
             await this.bot.start();
-
-            logger.info('✅ Discord Trading Bot Application started successfully');
+            logger.info('✅ TradingBot started successfully');
 
         } catch (error) {
-            logger.error('❌ Failed to start application:', error);
+            logger.error('💥 Failed to start application', {
+                error: error.message,
+                stack: error.stack
+            });
             process.exit(1);
         }
     }
@@ -60,38 +62,34 @@ class TradingBotApplication {
     }
 
     /**
+     * Validate required environment variables
+     */
+    validateEnvironmentVariables() {
+        const requiredVars = [
+            'DISCORD_TOKEN',
+            'CLIENT_ID',
+            'DEEPSEEK_API_KEY'
+        ];
+        
+        const missingVars = [];
+        
+        requiredVars.forEach(varName => {
+            if (!process.env[varName]) {
+                missingVars.push(varName);
+            }
+        });
+        
+        if (missingVars.length > 0) {
+            const errorMsg = `Missing required environment variables: ${missingVars.join(', ')}. Please create a .env file with these variables.`;
+            throw new Error(errorMsg);
+        }
+    }
+
+    /**
      * Log configuration summary (without secrets)
      */
     logConfigurationSummary() {
-        const summary = {
-            discord: {
-                prefix: config.getDiscordConfig().prefix,
-                maxResponseLength: config.getDiscordConfig().maxResponseLength,
-                allowedChannels: config.getDiscordConfig().allowedChannels.length,
-                adminRoles: config.getDiscordConfig().adminRoles.length
-            },
-            ai: {
-                modelName: config.getAIConfig().modelName,
-                maxOutputTokens: config.getAIConfig().maxOutputTokens,
-                temperature: config.getAIConfig().temperature
-            },
-            features: {
-                maxHistoryPerChannel: config.getChatConfig().maxHistoryPerChannel,
-                insightChance: config.getChatConfig().insightChance,
-                expandableResponseTTL: config.getChatConfig().expandableResponseTTL
-            },
-            rateLimiting: {
-                cooldownTime: config.getRateLimitConfig().cooldownTime,
-                maxRequestsPerMinute: config.getRateLimitConfig().maxRequestsPerMinute
-            },
-            insights: {
-                maxMessages: config.getInsightsConfig().maxMessages,
-                minPermission: config.getInsightsConfig().minPermission
-            },
-            healthCheck: config.get('app.enableHealthCheck')
-        };
-
-        logger.info('📋 Configuration Summary:', summary);
+        // Configuration summary logging removed for cleaner startup
     }
 }
 
@@ -117,7 +115,7 @@ process.on('uncaughtException', (error) => {
     // Give some time for logs to flush
     setTimeout(() => {
         process.exit(1);
-    }, 1000);
+    }, constants.TIME.ONE_SECOND);
 });
 
 process.on('unhandledRejection', (reason, promise) => {
@@ -126,7 +124,7 @@ process.on('unhandledRejection', (reason, promise) => {
     if (config.isDevelopment()) {
         setTimeout(() => {
             process.exit(1);
-        }, 1000);
+        }, constants.TIME.ONE_SECOND);
     }
 });
 
@@ -139,15 +137,7 @@ process.on('warning', (warning) => {
     });
 });
 
-// Log Node.js version and environment info on startup
-logger.info('🔧 Environment Information:', {
-    nodeVersion: process.version,
-    platform: process.platform,
-    arch: process.arch,
-    pid: process.pid,
-    cwd: process.cwd(),
-    execPath: process.execPath
-});
+// Environment information logging removed for cleaner startup
 
 // Start the application
 if (require.main === module) {

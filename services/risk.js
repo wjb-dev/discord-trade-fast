@@ -1,16 +1,19 @@
 'use strict';
 
+const constants = require('../src/config/constants');
+
 /**
- * RiskAssessmentService interface (no implementation).
+ * RiskAssessmentClient interface (no implementation).
+ * Use to assess risk for trades, portfolios, etc.
  */
-class RiskAssessmentService {
+class RiskAssessmentClient {
     /**
      * @param {string} baseUrl
      * @param {{timeoutMs?:number, apiKey?:string}} [opts]
      */
     constructor(baseUrl, opts = {}) {
         this.baseUrl = baseUrl;
-        this.timeoutMs = opts.timeoutMs ?? 12000;
+        this.timeoutMs = opts.timeoutMs ?? constants.SERVICE_TIMEOUTS.RISK_ASSESSMENT;
         this.apiKey = opts.apiKey;
     }
 
@@ -30,4 +33,4 @@ class RiskAssessmentService {
     }
 }
 
-module.exports = { RiskAssessmentService };
+module.exports = { RiskAssessmentClient };

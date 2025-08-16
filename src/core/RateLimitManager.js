@@ -1,6 +1,7 @@
 // src/core/RateLimitManager.js
 const config = require('../config');
 const logger = require('./Logger');
+const constants = require('../config/constants');
 
 class RateLimitManager {
     constructor() {
@@ -57,7 +58,7 @@ class RateLimitManager {
         const now = Date.now();
 
         if (cooldownEnd && now < cooldownEnd) {
-            const remainingSeconds = Math.ceil((cooldownEnd - now) / 1000);
+            const remainingSeconds = Math.ceil((cooldownEnd - now) / constants.TIME.ONE_SECOND);
             logger.logRateLimitHit({
                 user: userId,
                 limitType: 'cooldown',
@@ -92,7 +93,7 @@ class RateLimitManager {
             return {
                 allowed: false,
                 reason: 'rate_limit',
-                waitTime: 60 // 1 minute window
+                waitTime: constants.TIME.ONE_MINUTE / constants.TIME.ONE_SECOND // 1 minute window
             };
         }
 
@@ -114,7 +115,7 @@ class RateLimitManager {
             maxRequestsPerMinute: this.rateLimitConfig.maxRequestsPerMinute,
             cooldownEndsAt: cooldownEnd || null,
             cooldownRemaining: cooldownEnd && now < cooldownEnd ?
-                Math.ceil((cooldownEnd - now) / 1000) : 0
+                Math.ceil((cooldownEnd - now) / constants.TIME.ONE_SECOND) : 0
         };
     }
 

@@ -3,14 +3,20 @@ const { ChatGoogleGenerativeAI } = require('@langchain/google-genai');
 const { ChatDeepSeek } = require("@langchain/deepseek");
 const { HumanMessage, AIMessage, ToolMessage, SystemMessage } = require('@langchain/core/messages');
 const config = require('../config');
+const constants = require('../config/constants');
 const logger = require('../core/Logger');
+const AILoggingService = require('../core/AILoggingService');
 const PromptTemplates = require('./templates/PromptTemplates');
+// Legacy import for fallback
 const { buildMarketDataTools } = require('./tools/market/marketDataTools');
 const ToolOrchestrator = require('./tools/ToolOrchestrator');
 const { buildDiscordTools } = require('./tools/discord/discordTools');
 const CacheManager = require('../core/CacheManager');
 const ContextManager = require('./ContextManager');
-
+const ResponseProcessor = require('./ResponseProcessor');
+const ErrorHandler = require('./ErrorHandler');
+const QueryOrchestrator = require('./QueryOrchestrator');
+const ResponseFormatter = require('./ResponseFormatter');
 
 class AIProcessor {
     /**
@@ -27,25 +33,64 @@ class AIProcessor {
         this.channelExpandables = new Map(); // channelId -> array of recent expandable message IDs
         this.promptTemplates = new PromptTemplates();
         this.cacheManager = new CacheManager();
+        
+        // Initialize Supabase logging service if available
+        this.aiLoggingService = deps.supabaseService ? new AILoggingService(deps.supabaseService) : null;
+        
+        if (this.aiLoggingService) {
+            logger.info('📊 Supabase AI Logging Service initialized');
+        } else {
+            logger.info('📝 Supabase AI Logging Service not available, using file logging only');
+        }
+
         // Store dependencies for tool access
         this.deps = deps;
         this.marketDataClient = deps.marketDataClient;
         this.discordClient = deps.discordClient;
         this.chatHistoryManager = deps.chatHistoryManager;
         this.contextAnalyzer = deps.contextAnalyzer;
+        
+        // Initialize response processing and error handling
+        this.responseProcessor = new ResponseProcessor();
+        this.errorHandler = new ErrorHandler();
+        
+        // Initialize optimized query orchestration and response formatting
+        this.queryOrchestrator = new QueryOrchestrator(this.marketDataClient);
+        this.responseFormatter = new ResponseFormatter();
         this.contextManager = new ContextManager(this.chatHistoryManager, this.contextAnalyzer);
 
-        // Build tool sets
-        const market = this.marketDataClient
-            ? buildMarketDataTools(this.marketDataClient)
-            : { tools: [], toolsByName: {} };
+        // Build tool sets - NEW API
+        let market = { tools: [], toolsByName: {} };
+        
+        if (this.marketDataClient) {
+            try {
+                // Make market data service globally available for tools
+                global.marketDataService = this.marketDataClient;
+                
+                // Import new market data tools synchronously
+                const { marketDataTools } = require('./tools/market/marketDataTools.js');
+                market.tools = marketDataTools;
+                
+                // Create toolsByName mapping
+                market.toolsByName = Object.fromEntries(marketDataTools.map(t => [t.name, t]));
+            } catch (error) {
+                logger.error('❌ Failed to load new market data tools, falling back to legacy', { 
+                    error: error.message,
+                    stack: error.stack 
+                });
+                // Fallback to legacy tools if needed
+                market = buildMarketDataTools(this.marketDataClient);
+            }
+        } else {
+            logger.warn('⚠️ No market data client available, skipping market data tools');
+        }
 
         // Tavily web search tool
         const { buildWebSearchTool } = require('./tools/web/webSearchTools');
         const webSearch = buildWebSearchTool({
             apiKey: deps.tavilyApiKey || process.env.TAVILY_API_KEY,
             endpoint: deps.tavilyEndpoint || process.env.TAVILY_BASE_URL,
-            timeoutMs: deps.tavilyTimeoutMs || 15000,
+            timeoutMs: deps.tavilyTimeoutMs || constants.SERVICE_TIMEOUTS.WEB_SEARCH,
             defaultMaxResults: 5,
         });
 
@@ -90,16 +135,146 @@ class AIProcessor {
         //     timeout: this.aiConfig.timeout,
         // });
         return new ChatDeepSeek({
-            apiKey: "sk-49a81c690b9c44bbb81a28327d657293",
+            apiKey: process.env.DEEPSEEK_API_KEY,
             model: "deepseek-chat",
-            timeout: 30000,
+            timeout: constants.SERVICE_TIMEOUTS.AI_MODEL,
             temperature: 0.7,
             maxTokens: 2048,
         });
     }
 
     /**
-     * Process AI query with improved expand handling
+     * Process AI query with optimized orchestration (NEW)
+     */
+    async processQueryOptimized(query, channelId, messageId, context = {}, chatContext = {}) {
+        const startTime = Date.now();
+        const userId = context.userId || 'unknown';
+
+        try {
+            logger.info('Starting optimized query processing', { 
+                query, 
+                channelId, 
+                userId,
+                messageId 
+            });
+
+            // Use the new QueryOrchestrator for market data queries
+            if (this.isMarketDataQuery(query)) {
+                return await this.processMarketDataQuery(query, channelId, messageId, context, chatContext, userId);
+            }
+
+            // Fall back to traditional AI processing for non-market data queries
+            return await this.processQuery(query, channelId, messageId, context, chatContext);
+
+        } catch (error) {
+            logger.error('Optimized query processing failed', { 
+                error: error.message, 
+                query, 
+                channelId 
+            });
+            
+            // Fall back to traditional processing
+            return await this.processQuery(query, channelId, messageId, context, chatContext);
+        }
+    }
+
+    /**
+     * Check if query is market data related
+     */
+    isMarketDataQuery(query) {
+        const marketKeywords = [
+            'price', 'quote', 'stock', 'ticker', 'symbol',
+            'analyze', 'technical', 'pattern', 'news', 'performance',
+            'change', 'volume', 'trend', 'support', 'resistance',
+            'expand', 'more', 'deeper', 'complete', 'full'
+        ];
+        
+        const queryLower = query.toLowerCase();
+        return marketKeywords.some(keyword => queryLower.includes(keyword));
+    }
+
+    /**
+     * Process market data query using optimized orchestration
+     */
+    async processMarketDataQuery(query, channelId, messageId, context, chatContext, userId) {
+        const startTime = Date.now();
+
+        try {
+            // Use QueryOrchestrator for optimal data fetching
+            const orchestrationResult = await this.queryOrchestrator.orchestrateQuery(
+                query, 
+                userId, 
+                channelId
+            );
+
+            // Format response using ResponseFormatter
+            let formattedResponse;
+            
+            if (query.toLowerCase().includes('expand')) {
+                // Get original query from context for expand requests
+                const originalQuery = context.originalQuery || 'Get market data';
+                formattedResponse = this.responseFormatter.formatExpandResponse(
+                    orchestrationResult, 
+                    originalQuery
+                );
+            } else {
+                formattedResponse = this.responseFormatter.formatMainResponse(
+                    orchestrationResult, 
+                    query
+                );
+            }
+
+            // Store for potential expand requests
+            this.expandableResponses.set(messageId, {
+                orchestrationResult,
+                originalQuery: query,
+                timestamp: Date.now()
+            });
+
+            // Update channel expandables
+            if (!this.channelExpandables.has(channelId)) {
+                this.channelExpandables.set(channelId, []);
+            }
+            const channelExpandables = this.channelExpandables.get(channelId);
+            channelExpandables.push(messageId);
+            if (channelExpandables.length > 10) {
+                channelExpandables.shift(); // Keep only last 10
+            }
+
+            const processingTime = Date.now() - startTime;
+            
+            return {
+                success: true,
+                content: formattedResponse.embeds[0]?.data?.title || 'Market Analysis Complete',
+                embeds: formattedResponse.embeds,
+                type: 'market_data_optimized',
+                latency: processingTime,
+                metadata: {
+                    ...formattedResponse.metadata,
+                    orchestrationStrategy: orchestrationResult.metadata.strategy,
+                    dataPoints: orchestrationResult.metadata.dataPoints
+                }
+            };
+
+        } catch (error) {
+            logger.error('Market data query processing failed', { 
+                error: error.message, 
+                query, 
+                channelId 
+            });
+            
+            // Return error response
+            return {
+                success: false,
+                content: `Failed to process market data query: ${error.message}`,
+                type: 'error',
+                latency: Date.now() - startTime
+            };
+        }
+    }
+
+    /**
+     * Process AI query with improved expand handling (LEGACY - kept for fallback)
      * @param {string} query - User query
      * @param {string} channelId - Discord channel ID
      * @param {string} messageId - Discord message ID (the user's message)
@@ -114,25 +289,45 @@ class AIProcessor {
 
     async processQuery(query, channelId, messageId, context = {}, chatContext = {}) {
         const startTime = Date.now();
+        const queryId = `query_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
 
-        console.log('🔍 STARTING AI QUERY PROCESSING:');
-        console.log('Query:', query);
-        console.log('Channel ID:', channelId);
-        console.log('Context:', JSON.stringify(context, null, 2));
+        // Enhanced AI processing logging
+        logger.info('🤖 AI Query Processing Started', {
+            queryId,
+            query: query.substring(0, 100) + (query.length > 100 ? '...' : ''),
+            channelId,
+            messageId,
+            contextKeys: Object.keys(context),
+            chatContextKeys: Object.keys(chatContext),
+            timestamp: new Date().toISOString()
+        });
+
+        // MongoDB logging
+        if (this.aiLoggingService) {
+            await this.aiLoggingService.logQueryStart({
+                queryId,
+                query,
+                channelId,
+                messageId,
+                context,
+                chatContext
+            });
+        }
 
         try {
             // Test 1: Bypass all complex logic and test model directly
             if (query.toLowerCase().includes('test model')) {
-                console.log('🧪 TESTING MODEL DIRECTLY...');
+                logger.info('🧪 Testing Model Directly', { queryId });
                 const testResponse = await this.model.invoke([
                     new SystemMessage("You are a helpful assistant."),
                     new HumanMessage("Say 'Hello, I am working correctly!'")
                 ]);
 
-                console.log('✅ DIRECT MODEL TEST RESULT:');
-                console.log('Response content:', testResponse.content);
-                console.log('Response type:', typeof testResponse.content);
-                console.log('Response length:', testResponse.content?.length || 0);
+                logger.info('✅ Direct Model Test Result', {
+                    queryId,
+                    responseContent: testResponse.content?.substring(0, 100),
+                    responseLength: testResponse.content?.length || 0
+                });
 
                 return {
                     success: true,
@@ -144,7 +339,7 @@ class AIProcessor {
 
             // Test 2: Simple query without tools or enhanced context
             if (query.toLowerCase().includes('simple test')) {
-                console.log('🔧 TESTING SIMPLE QUERY...');
+                logger.info('🔧 Testing Simple Query', { queryId });
 
                 const prompt = `Analyze AAPL stock briefly.`;
                 const response = await this.model.invoke([
@@ -152,9 +347,11 @@ class AIProcessor {
                     new HumanMessage(prompt)
                 ]);
 
-                console.log('✅ SIMPLE QUERY RESULT:');
-                console.log('Response content:', response.content?.substring(0, 200) + '...');
-                console.log('Response length:', response.content?.length || 0);
+                logger.info('✅ Simple Query Result', {
+                    queryId,
+                    responseContent: response.content?.substring(0, 200),
+                    responseLength: response.content?.length || 0
+                });
 
                 return {
                     success: true,
@@ -164,15 +361,20 @@ class AIProcessor {
                 };
             }
 
-            // Original complex logic with detailed logging
-            console.log('🔄 PROCESSING COMPLEX QUERY...');
+            // Original complex logic with enhanced logging
+            logger.info('🔄 Processing Complex Query', { queryId });
 
             // Build enhanced context using ContextManager
             let enhancedContext = context;
             if (this.contextManager) {
-                console.log('📊 Building enhanced context...');
+                logger.info('📊 Building Enhanced Context', { queryId });
                 enhancedContext = await this.contextManager.buildEnhancedContext(query, channelId, context);
-                console.log('Enhanced context built:', !!enhancedContext.conversational);
+                logger.info('Enhanced Context Built', {
+                    queryId,
+                    hasConversational: !!enhancedContext.conversational,
+                    hasPredictive: !!enhancedContext.predictive,
+                    hasTemporal: !!enhancedContext.temporal
+                });
             }
 
             // Check cache
@@ -182,7 +384,11 @@ class AIProcessor {
             if (this.cacheManager) {
                 const cached = await this.cacheManager.get(cacheKey);
                 if (cached) {
-                    console.log('💾 CACHE HIT - returning cached result');
+                    logger.info('💾 Cache Hit - Returning Cached Result', {
+                        queryId,
+                        cacheKey: cacheKey.substring(0, 50),
+                        cachedType: cached.type
+                    });
                     return { ...cached, fromCache: true, latency: Date.now() - startTime };
                 }
             }
@@ -192,21 +398,30 @@ class AIProcessor {
                 this.determineResponseTypeWithContext(query, enhancedContext) :
                 this.determineResponseType(query, enhancedContext);
 
-            console.log('📋 Response type determined:', responseType);
+            logger.info('📋 Response Type Determined', {
+                queryId,
+                responseType,
+                contextEnhanced: !!this.contextManager
+            });
 
             // Build prompt
             const basePrompt = this.buildPrompt(query, responseType, enhancedContext, chatContext);
-            console.log('📝 BASE PROMPT BUILT:');
-            console.log('Prompt length:', basePrompt.length);
-            console.log('Prompt preview:', basePrompt.substring(0, 300) + '...');
+            logger.info('📝 Base Prompt Built', {
+                queryId,
+                promptLength: basePrompt.length,
+                promptPreview: basePrompt.substring(0, 200) + '...'
+            });
 
             const enhancedPrompt = this.contextManager ?
                 this.contextManager.generateContextualPromptEnhancement(basePrompt, enhancedContext) :
                 basePrompt;
 
-            console.log('🔧 ENHANCED PROMPT:');
-            console.log('Enhanced length:', enhancedPrompt.length);
-            console.log('Enhancement added:', enhancedPrompt.length > basePrompt.length);
+            logger.info('🔧 Enhanced Prompt Generated', {
+                queryId,
+                enhancedLength: enhancedPrompt.length,
+                enhancementAdded: enhancedPrompt.length > basePrompt.length,
+                enhancementSize: enhancedPrompt.length - basePrompt.length
+            });
 
             // Prepare messages
             const model = this.modelWithTools || this.model;
@@ -215,13 +430,17 @@ class AIProcessor {
                 new HumanMessage(enhancedPrompt)
             ];
 
-            console.log('📨 MESSAGES PREPARED:');
-            console.log('System message length:', messages[0].content.length);
-            console.log('Human message length:', messages[1].content.length);
-            console.log('Using model with tools:', !!this.modelWithTools);
+            logger.info('📨 Messages Prepared for LLM', {
+                queryId,
+                systemMessageLength: messages[0].content.length,
+                humanMessageLength: messages[1].content.length,
+                usingModelWithTools: !!this.modelWithTools,
+                availableTools: this.tools?.length || 0,
+                toolNames: this.tools?.map(t => t.name) || []
+            });
 
             // Execute with tools
-            console.log('⚡ EXECUTING QUERY WITH TOOLS...');
+            logger.info('⚡ Executing Query with Tools', { queryId });
             const result = await this.executeQueryWithTools(
                 messages,
                 channelId,
@@ -229,23 +448,30 @@ class AIProcessor {
                 responseType,
                 query,
                 enhancedContext,
-                chatContext
+                chatContext,
+                queryId
             );
 
-            console.log('✅ EXECUTION COMPLETED:');
-            console.log('Result success:', result.success);
-            console.log('Result content length:', result.content?.length || 0);
-            console.log('Result content preview:', result.content?.substring(0, 200) + '...');
-            console.log('Result type:', result.type);
-            console.log('Tools used:', result.toolsUsed);
+            logger.info('✅ Query Execution Completed', {
+                queryId,
+                success: result.success,
+                contentLength: result.content?.length || 0,
+                resultType: result.type,
+                toolsUsed: result.toolsUsed || [],
+                toolHops: result.toolHops || 0,
+                latency: result.latency
+            });
 
             // Generate expansion if needed
             if (responseType !== 'brief' && result.success && result.content && result.content.length < 400 && query && messageId) {
-                console.log('🔄 GENERATING EXPANSION...');
+                logger.info('🔄 Generating Expansion', { queryId });
                 try {
                     const expandedContent = await this.generateExpansion(query, enhancedContext, chatContext);
-                    console.log('Expansion generated:', !!expandedContent);
-                    console.log('Expansion length:', expandedContent?.length || 0);
+                    logger.info('Expansion Generation Result', {
+                        queryId,
+                        expansionGenerated: !!expandedContent,
+                        expansionLength: expandedContent?.length || 0
+                    });
 
                     if (expandedContent && expandedContent.length > result.content.length * 1.5) {
                         result.hasExpansion = true;
@@ -257,32 +483,45 @@ class AIProcessor {
                             ticker: this.extractTicker(query),
                             contextEnhanced: true
                         };
-                        console.log('✅ Expansion data added to result');
+                        logger.info('✅ Expansion Data Added to Result', { queryId });
                     }
                 } catch (expandError) {
-                    console.error('❌ EXPANSION FAILED:', expandError);
+                    logger.error('❌ Expansion Generation Failed', {
+                        queryId,
+                        error: expandError.message
+                    });
                 }
             }
 
             // Cache successful results
             if (result.success && this.cacheManager) {
                 this.cacheManager.set(cacheKey, result);
-                console.log('💾 Result cached');
+                logger.info('💾 Result Cached', {
+                    queryId,
+                    cacheKey: cacheKey.substring(0, 50)
+                });
             }
 
-            console.log('🎯 FINAL RESULT:');
-            console.log('Success:', result.success);
-            console.log('Content length:', result.content?.length || 0);
-            console.log('Has expansion:', result.hasExpansion);
-            console.log('Latency:', result.latency + 'ms');
+            logger.info('🎯 Final Query Result', {
+                queryId,
+                success: result.success,
+                contentLength: result.content?.length || 0,
+                hasExpansion: result.hasExpansion,
+                latency: result.latency,
+                toolsUsed: result.toolsUsed || [],
+                toolHops: result.toolHops || 0
+            });
 
             return result;
 
         } catch (error) {
-            console.error('❌ AI QUERY PROCESSING FAILED:');
-            console.error('Error message:', error.message);
-            console.error('Error stack:', error.stack);
-            console.error('Query that failed:', query);
+            logger.error('❌ AI Query Processing Failed', {
+                queryId,
+                error: error.message,
+                stack: error.stack,
+                query: query.substring(0, 100),
+                channelId
+            });
 
             return {
                 success: false,
@@ -551,10 +790,25 @@ Focus on the most recent substantive topic that would benefit from expansion.`;
      * @param {string} query - Original query (optional)
      * @param {Object} context - Request context (optional)
      * @param {Object} chatContext - Chat context (optional)
+     * @param {string} queryId - Optional query ID for logging
      * @returns {Object} - AI response result
      */
-    async executeQueryWithTools(messages, channelId, startTime, responseType, query = null, context = {}, chatContext = {}) {
-        console.log('⚡ EXECUTING QUERY WITH TOOLS - ENHANCED VERSION');
+    async executeQueryWithTools(messages, channelId, startTime, responseType, query = null, context = {}, chatContext = {}, queryId = null) {
+        // Enhanced logging for executeQueryWithTools
+        logger.info('⚡ Executing Query with Tools - Enhanced Version', {
+            queryId,
+            channelId,
+            startTime,
+            responseType,
+            query: query?.substring(0, 100) || 'N/A',
+            contextKeys: Object.keys(context),
+            chatContextKeys: Object.keys(chatContext)
+        });
+
+        // Initialize thinking message tracking
+        let thinkingMessage = null;
+        let thinkingStartTime = Date.now();
+        const THINKING_THRESHOLD = 10000; // 10 seconds
 
         try {
             // Plan optimal tool workflow
@@ -562,20 +816,30 @@ Focus on the most recent substantive topic that would benefit from expansion.`;
                 this.toolOrchestrator.planToolWorkflow(query, context) :
                 { tools: [], strategy: 'direct' };
 
-            console.log('🛠️ Tool workflow planned:', {
+            logger.info('🛠️ Tool workflow planned', {
+                queryId,
                 strategy: workflow.strategy,
                 toolCount: workflow.tools?.length || 0,
                 tools: workflow.tools?.map(t => t.name) || []
             });
 
+            // Check if we should send a thinking message
+            const elapsedTime = Date.now() - thinkingStartTime;
+            if (elapsedTime >= THINKING_THRESHOLD && channelId) {
+                const thinkingText = this.generateThinkingText(query, workflow);
+                thinkingMessage = await this.sendThinkingMessage(channelId, thinkingText);
+                logger.info('💭 Sent thinking message after', elapsedTime, 'ms', { queryId });
+            }
+
             // Execute tool workflow if tools are planned
             let workflowResults = null;
             if (workflow.tools && workflow.tools.length > 0) {
-                console.log('🔧 Executing tool workflow...');
+                logger.info('🔧 Executing tool workflow...', { queryId });
 
                 try {
                     workflowResults = await this.toolOrchestrator.executeWorkflow(workflow, channelId, query);
-                    console.log('✅ Tool workflow completed:', {
+                    logger.info('✅ Tool workflow completed', {
+                        queryId,
                         success: workflowResults?.success,
                         resultCount: Object.keys(workflowResults?.results || {}).length
                     });
@@ -584,19 +848,23 @@ Focus on the most recent substantive topic that would benefit from expansion.`;
                     if (workflowResults.success && workflowResults.results) {
                         const enhancedPrompt = this.buildPromptWithToolResults(query, workflowResults.results, context);
                         messages[messages.length - 1].content = enhancedPrompt;
-                        console.log('📝 Prompt enhanced with tool results');
+                        logger.info('📝 Prompt enhanced with tool results', { queryId });
                     }
                 } catch (toolError) {
-                    console.warn('⚠️ Tool workflow failed, continuing without tools:', toolError.message);
+                    logger.warn('⚠️ Tool workflow failed, continuing without tools', {
+                        queryId,
+                        error: toolError.message
+                    });
                 }
             }
 
             // Execute the AI model with tool-calling loop
-            console.log('🤖 Calling AI model...');
+            logger.info('🤖 Calling AI model...', { queryId });
             const model = this.modelWithTools || this.model;
             let response = await model.invoke(messages);
 
-            console.log('📤 Initial AI response:', {
+            logger.info('📤 Initial AI response', {
+                queryId,
                 hasContent: !!response?.content,
                 contentLength: response?.content?.length || 0,
                 hasToolCalls: !!response?.tool_calls?.length,
@@ -606,12 +874,32 @@ Focus on the most recent substantive topic that would benefit from expansion.`;
             // Handle tool calling loop (if model requests tools)
             const MAX_TOOL_HOPS = 3;
             let hop = 0;
+            let totalToolCalls = 0;
+            let successfulToolCalls = 0;
+            let failedToolCalls = 0;
+
+            logger.info('🔄 Starting Tool Calling Loop', {
+                queryId,
+                maxHops: MAX_TOOL_HOPS,
+                hasInitialToolCalls: !!response?.tool_calls?.length,
+                initialToolCallCount: response?.tool_calls?.length || 0
+            });
 
             while (response?.tool_calls?.length && hop < MAX_TOOL_HOPS) {
                 const toolCalls = response.tool_calls;
-                console.log(`🔄 Tool calls requested (hop ${hop + 1}):`, {
-                    count: toolCalls.length,
-                    tools: toolCalls.map(t => ({ id: t.id, name: t.name }))
+                totalToolCalls += toolCalls.length;
+                
+                logger.info(`🔄 Tool Calls Requested (Hop ${hop + 1}/${MAX_TOOL_HOPS})`, {
+                    queryId,
+                    hop: hop + 1,
+                    maxHops: MAX_TOOL_HOPS,
+                    toolCallCount: toolCalls.length,
+                    totalToolCalls,
+                    tools: toolCalls.map(t => ({ 
+                        id: t.id, 
+                        name: t.name,
+                        args: t.args ? JSON.stringify(t.args).substring(0, 200) : 'no args'
+                    }))
                 });
 
                 const toolMessages = [];
@@ -620,42 +908,130 @@ Focus on the most recent substantive topic that would benefit from expansion.`;
                     const toolName = tc.name;
                     const tool = this.toolsByName?.[toolName];
 
+                    logger.info(`🛠️ Processing Tool Call`, {
+                        queryId,
+                        hop: hop + 1,
+                        toolCallId: tc.id,
+                        toolName,
+                        toolFound: !!tool,
+                        toolType: tool?.constructor?.name || 'unknown',
+                        args: tc.args ? JSON.stringify(tc.args).substring(0, 300) : 'no args'
+                    });
+
+                    // Note: Progress updates are handled by MessageHandler for rich formatting
+                    // We'll let the MessageHandler handle all message updates
+
                     // Normalize args
                     let args = {};
                     try {
                         args = typeof tc.args === "string" ? (tc.args ? JSON.parse(tc.args) : {}) : (tc.args || {});
+                        logger.info(`✅ Tool Args Parsed Successfully`, {
+                            queryId,
+                            toolName,
+                            argsKeys: Object.keys(args),
+                            argsSize: JSON.stringify(args).length
+                        });
                     } catch (e) {
-                        console.warn("Failed to parse tool args:", { toolName, error: e.message });
+                        logger.warn("⚠️ Failed to Parse Tool Args", {
+                            queryId,
+                            toolName,
+                            error: e.message,
+                            rawArgs: tc.args
+                        });
                         args = { _raw: tc.args };
                     }
 
                     // Auto-inject channelId for Discord tools
                     if (this.isDiscordTool(toolName) && !args.channelId && channelId) {
                         args.channelId = channelId;
-                        console.log(`🔧 Auto-injected channelId for ${toolName}`);
+                        logger.info(`🔧 Auto-injected channelId for Discord Tool`, {
+                            queryId,
+                            toolName,
+                            channelId
+                        });
                     }
 
                     // Execute tool
                     let payload;
                     let ok = true;
+                    let executionTime = 0;
+                    
                     try {
                         if (!tool) {
                             ok = false;
+                            failedToolCalls++;
                             payload = { error: `unknown_tool`, detail: `Tool '${toolName}' is not registered` };
-                            console.warn(`❌ Unknown tool requested: ${toolName}`);
-                        } else {
-                            console.log(`🛠️ Executing tool: ${toolName}`);
-                            const out = await tool.func(args);
-                            payload = (typeof out === "string") ? out : JSON.stringify(out);
-                            console.log(`✅ Tool ${toolName} completed:`, {
-                                outputLength: payload.length,
-                                success: true
+                            logger.warn(`❌ Unknown Tool Requested`, {
+                                queryId,
+                                toolName,
+                                availableTools: Object.keys(this.toolsByName || {}),
+                                hop: hop + 1
                             });
+                        } else {
+                            logger.info(`🛠️ Executing Tool: ${toolName}`, {
+                                queryId,
+                                toolName,
+                                hop: hop + 1,
+                                args: JSON.stringify(args).substring(0, 200),
+                                toolType: tool.constructor?.name || 'unknown'
+                            });
+                            
+                            const toolStartTime = Date.now();
+                            const out = await tool.func(args);
+                            executionTime = Date.now() - toolStartTime;
+                            
+                            if (out && typeof out === 'object' && out.error) {
+                                ok = false;
+                                failedToolCalls++;
+                                logger.warn(`⚠️ Tool Returned Error`, {
+                                    queryId,
+                                    toolName,
+                                    error: out.error,
+                                    executionTime: `${executionTime}ms`,
+                                    hop: hop + 1
+                                });
+                            } else {
+                                successfulToolCalls++;
+                                logger.info(`✅ Tool Execution Successful`, {
+                                    queryId,
+                                    toolName,
+                                    executionTime: `${executionTime}ms`,
+                                    outputType: typeof out,
+                                    outputLength: typeof out === 'string' ? out.length : JSON.stringify(out).length,
+                                    hop: hop + 1
+                                });
+                            }
+                            
+                            payload = (typeof out === "string") ? out : JSON.stringify(out);
                         }
                     } catch (err) {
                         ok = false;
+                        failedToolCalls++;
+                        executionTime = Date.now() - toolStartTime;
                         payload = JSON.stringify({ error: "tool_error", message: err?.message || "unknown" });
-                        console.error(`❌ Tool ${toolName} failed:`, err.message);
+                        logger.error(`❌ Tool Execution Failed`, {
+                            queryId,
+                            toolName,
+                            error: err.message,
+                            stack: err.stack,
+                            executionTime: `${executionTime}ms`,
+                            hop: hop + 1
+                        });
+                    }
+
+                    // MongoDB logging for tool execution
+                    if (this.aiLoggingService) {
+                        await this.aiLoggingService.logToolExecution({
+                            queryId,
+                            workflowId: null, // Will be set if available
+                            toolName,
+                            toolType: tool?.constructor?.name || 'unknown',
+                            args: JSON.stringify(args).substring(0, 500),
+                            executionTime,
+                            success: ok,
+                            resultSize: typeof payload === 'string' ? payload.length : JSON.stringify(payload).length,
+                            error: ok ? null : payload
+                        });
                     }
 
                     // Create tool message
@@ -667,24 +1043,77 @@ Focus on the most recent substantive topic that would benefit from expansion.`;
                             content
                         })
                     );
+
+                    logger.info(`📤 Tool Result Prepared`, {
+                        queryId,
+                        toolName,
+                        toolCallId: tc.id,
+                        success: ok,
+                        resultSize: content.length,
+                        executionTime: `${executionTime}ms`,
+                        hop: hop + 1
+                    });
                 }
 
                 // Add assistant message (with tool_calls) and tool results, then call AI again
                 messages.push(response, ...toolMessages);
-                console.log(`🔄 Calling AI again with tool results (hop ${hop + 1})...`);
+                logger.info(`🔄 Calling AI Again with Tool Results (Hop ${hop + 1})`, {
+                    queryId,
+                    hop: hop + 1,
+                    maxHops: MAX_TOOL_HOPS,
+                    messagesAdded: toolMessages.length + 1,
+                    totalMessages: messages.length
+                });
+                
                 response = await model.invoke(messages);
 
-                console.log(`📤 AI response after tools (hop ${hop + 1}):`, {
+                logger.info(`📤 AI Response After Tools (Hop ${hop + 1})`, {
+                    queryId,
+                    hop: hop + 1,
                     hasContent: !!response?.content,
                     contentLength: response?.content?.length || 0,
-                    hasMoreToolCalls: !!response?.tool_calls?.length
+                    hasMoreToolCalls: !!response?.tool_calls?.length,
+                    toolCallCount: response?.tool_calls?.length || 0,
+                    totalToolCalls,
+                    successfulToolCalls,
+                    failedToolCalls
                 });
 
                 hop += 1;
             }
 
             if (response?.tool_calls?.length) {
-                console.warn("⚠️ Tool loop ended with pending tool calls, using current response");
+                logger.warn("⚠️ Tool Loop Ended with Pending Tool Calls", {
+                    queryId,
+                    pendingToolCalls: response.tool_calls.map(t => ({ id: t.id, name: t.name })),
+                    maxHopsReached: hop >= MAX_TOOL_HOPS,
+                    totalToolCalls,
+                    successfulToolCalls,
+                    failedToolCalls
+                });
+            }
+
+            logger.info(`✅ Tool Calling Loop Complete`, {
+                queryId,
+                totalHops: hop,
+                maxHops: MAX_TOOL_HOPS,
+                totalToolCalls,
+                successfulToolCalls,
+                failedToolCalls,
+                successRate: totalToolCalls > 0 ? `${((successfulToolCalls / totalToolCalls) * 100).toFixed(1)}%` : 'N/A'
+            });
+
+            // MongoDB logging for tool calling loop completion
+            if (this.aiLoggingService) {
+                await this.aiLoggingService.logToolCallingLoop({
+                    queryId,
+                    hop,
+                    maxHops: MAX_TOOL_HOPS,
+                    toolCallCount: response?.tool_calls?.length || 0,
+                    totalToolCalls,
+                    successfulToolCalls,
+                    failedToolCalls
+                });
             }
 
             // Build final result
@@ -699,7 +1128,22 @@ Focus on the most recent substantive topic that would benefit from expansion.`;
                 toolHops: hop
             };
 
-            console.log('🎯 Final executeQueryWithTools result:', {
+            // Log comprehensive AI processing summary
+            this.logAIProcessingSummary(
+                queryId, 
+                result, 
+                startTime, 
+                totalToolCalls, 
+                successfulToolCalls, 
+                failedToolCalls, 
+                hop
+            );
+
+            // Note: Final response will be handled by MessageHandler with rich embeds
+            // We don't need to send it here as the MessageHandler will replace the thinking message
+
+            logger.info('🎯 Final executeQueryWithTools result', {
+                queryId,
                 success: result.success,
                 contentLength: result.content?.length || 0,
                 type: result.type,
@@ -711,7 +1155,11 @@ Focus on the most recent substantive topic that would benefit from expansion.`;
             return result;
 
         } catch (error) {
-            console.error('❌ executeQueryWithTools failed:', error);
+            logger.error('❌ executeQueryWithTools failed', {
+                queryId,
+                error: error.message,
+                stack: error.stack
+            });
             return {
                 success: false,
                 error: error.message,
@@ -727,17 +1175,26 @@ Focus on the most recent substantive topic that would benefit from expansion.`;
     // REPLACE your buildPromptWithToolResults method in AIProcessor.js with this improved version:
 
     buildPromptWithToolResults(query, toolResults, context) {
-        console.log('📝 Building prompt with tool results:', Object.keys(toolResults));
-        console.log('🔍 Raw tool results:', JSON.stringify(toolResults, null, 2));
+        logger.info('📝 Building prompt with tool results', {
+            queryId: query.substring(0, 10),
+            toolResultKeys: Object.keys(toolResults)
+        });
+        logger.debug('🔍 Raw tool results', {
+            queryId: query.substring(0, 10),
+            toolResults: JSON.stringify(toolResults, null, 2)
+        });
 
         let enhancedPrompt = `User Query: ${query}\n\n`;
 
         // Handle chat history for expand requests
         if (toolResults.get_chat_history && query.toLowerCase().includes('expand')) {
-            console.log('📖 Processing chat history for expand request');
+            logger.info('📖 Processing chat history for expand request', { queryId: query.substring(0, 10) });
 
             const chatHistory = toolResults.get_chat_history;
-            console.log('Chat history received:', chatHistory);
+            logger.debug('Chat history received', {
+                queryId: query.substring(0, 10),
+                chatHistory: chatHistory
+            });
 
             // Format chat history for AI understanding
             let formattedHistory = '';
@@ -766,7 +1223,10 @@ Focus on the most recent substantive topic that would benefit from expansion.`;
                 formattedHistory = `RECENT CONVERSATION:\n${JSON.stringify(chatHistory, null, 2)}`;
             }
 
-            console.log('📖 Formatted chat history:', formattedHistory);
+            logger.debug('📖 Formatted chat history', {
+                queryId: query.substring(0, 10),
+                formattedHistory: formattedHistory
+            });
 
             enhancedPrompt = `The user said "${query}" which means they want detailed expansion on our recent conversation.
 
@@ -797,8 +1257,14 @@ Do NOT say there's nothing to expand on - analyze the conversation and provide d
             enhancedPrompt += `\nProvide a comprehensive response using this data. Be conversational and helpful.`;
         }
 
-        console.log('📝 Final enhanced prompt length:', enhancedPrompt.length);
-        console.log('📝 Enhanced prompt preview:', enhancedPrompt.substring(0, 500) + '...');
+        logger.debug('📝 Final enhanced prompt length', {
+            queryId: query.substring(0, 10),
+            enhancedPromptLength: enhancedPrompt.length
+        });
+        logger.debug('📝 Enhanced prompt preview', {
+            queryId: query.substring(0, 10),
+            enhancedPromptPreview: enhancedPrompt.substring(0, 500) + '...'
+        });
 
         return enhancedPrompt;
     }
@@ -1198,11 +1664,192 @@ You have access to tools for live market data:
 - get_comprehensive_data: fetches price snapshot and S/R levels together.
 - web_search: searches the web (Tavily) for fresh info; returns summary and top links.${discordToolsInfo}
 
-When a user asks about prices, daily change, recent bars, or support/resistance, you should call the relevant tool first and then synthesize the answer.
+IMPORTANT: When a user asks about prices, daily change, recent bars, or support/resistance levels, you MUST call the relevant tool first and then synthesize the answer. Do not provide generic responses without calling the tools.
+
+Examples:
+- "Get levels for MSTR" → Call get_levels tool for MSTR
+- "What's AAPL's price?" → Call get_price tool for AAPL  
+- "Show me MSFT bars" → Call get_bars tool for MSFT
+- "What's the change for SPY?" → Call get_change tool for SPY
 WHEN the user asks for the latest, breaking, "today", or anything time-sensitive or not in your context, call web_search first and then synthesize the answer.
 WHEN the user prompts you to expand, you should call get_chat_history to understand what they want expanded, then provide comprehensive details about that topic.
 
 Remember: This is not financial advice and users should always do their own research.`;
+    }
+
+    /**
+     * Send a thinking/processing message to show the bot is working
+     * @param {string} channelId - Discord channel ID
+     * @param {string} message - The message to send
+     * @param {string} emoji - Emoji to show (default: 🔄)
+     * @returns {Promise<Object>} - Discord message object
+     */
+    async sendThinkingMessage(channelId, message, emoji = '🔄') {
+        try {
+            if (!this.deps.discordClient) {
+                logger.warn('Discord client not available for thinking message');
+                return null;
+            }
+
+            const channel = await this.deps.discordClient.getClient().channels.fetch(channelId);
+            if (!channel) {
+                logger.warn(`Channel ${channelId} not found for thinking message`);
+                return null;
+            }
+
+            const thinkingMsg = await channel.send(`${emoji} **TradeFast is thinking...**\n${message}`);
+            logger.debug('Sent thinking message', { channelId, message });
+            return thinkingMsg;
+        } catch (error) {
+            logger.error('Failed to send thinking message', { channelId, error: error.message });
+            return null;
+        }
+    }
+
+
+
+
+
+    /**
+     * Generate appropriate thinking text based on query and workflow
+     * @param {string} query - User query
+     * @param {Object} workflow - Planned tool workflow
+     * @returns {string} - Thinking message text
+     */
+    generateThinkingText(query, workflow) {
+        if (!query) return 'Analyzing your request...';
+        
+        const lowerQuery = query.toLowerCase();
+        
+        // Market data specific messages
+        if (lowerQuery.includes('level') || lowerQuery.includes('support') || lowerQuery.includes('resistance')) {
+            return '📊 Analyzing support and resistance levels...';
+        }
+        if (lowerQuery.includes('price') || lowerQuery.includes('quote')) {
+            return '💰 Fetching current market prices...';
+        }
+        if (lowerQuery.includes('bar') || lowerQuery.includes('chart')) {
+            return '📈 Analyzing price charts and patterns...';
+        }
+        if (lowerQuery.includes('change') || lowerQuery.includes('change')) {
+            return '📊 Calculating price changes and percentages...';
+        }
+        
+        // Trading analysis messages
+        if (lowerQuery.includes('analyze') || lowerQuery.includes('analysis')) {
+            return '🔍 Performing comprehensive market analysis...';
+        }
+        if (lowerQuery.includes('trend') || lowerQuery.includes('pattern')) {
+            return '📊 Identifying market trends and patterns...';
+        }
+        if (lowerQuery.includes('compare') || lowerQuery.includes('vs')) {
+            return '⚖️ Comparing market data and performance...';
+        }
+        
+        // General messages
+        if (workflow.tools && workflow.tools.length > 0) {
+            return `🛠️ Using ${workflow.tools.length} tool${workflow.tools.length > 1 ? 's' : ''} to analyze your request...`;
+        }
+        
+        return '🤔 Processing your request...';
+    }
+
+    /**
+     * Log AI processing statistics and summary
+     */
+    logAIProcessingSummary(queryId, result, startTime, totalToolCalls, successfulToolCalls, failedToolCalls, toolHops) {
+        const processingTime = Date.now() - startTime;
+        const toolSuccessRate = totalToolCalls > 0 ? ((successfulToolCalls / totalToolCalls) * 100).toFixed(1) : 'N/A';
+        
+        logger.info('📊 AI Processing Summary', {
+            queryId,
+            processingTime: `${processingTime}ms`,
+            resultSuccess: result.success,
+            resultType: result.type,
+            contentLength: result.content?.length || 0,
+            hasExpansion: result.hasExpansion || false,
+            toolUsage: {
+                totalToolCalls,
+                successfulToolCalls,
+                failedToolCalls,
+                successRate: `${toolSuccessRate}%`,
+                toolHops,
+                toolsUsed: result.toolsUsed || []
+            },
+            performance: {
+                processingTimeMs: processingTime,
+                averageToolTime: totalToolCalls > 0 ? `${(processingTime / totalToolCalls).toFixed(1)}ms` : 'N/A'
+            }
+        });
+
+        // Log detailed tool usage breakdown
+        if (result.toolsUsed && result.toolsUsed.length > 0) {
+            logger.info('🛠️ Tools Used Breakdown', {
+                queryId,
+                tools: result.toolsUsed.map(toolName => ({
+                    name: toolName,
+                    used: true
+                })),
+                totalToolsAvailable: this.tools?.length || 0,
+                toolUtilizationRate: `${((result.toolsUsed.length / (this.tools?.length || 1)) * 100).toFixed(1)}%`
+            });
+        }
+
+        // Log performance insights
+        if (processingTime > 10000) {
+            logger.warn('⚠️ Slow Query Processing Detected', {
+                queryId,
+                processingTime: `${processingTime}ms`,
+                threshold: '10s',
+                recommendation: 'Consider optimizing tool calls or reducing complexity'
+            });
+        }
+
+        if (failedToolCalls > 0) {
+            logger.warn('⚠️ Tool Failures Detected', {
+                queryId,
+                failedToolCalls,
+                totalToolCalls,
+                failureRate: `${((failedToolCalls / totalToolCalls) * 100).toFixed(1)}%`,
+                recommendation: 'Review tool implementations and error handling'
+            });
+        }
+
+        // Log success metrics
+        if (result.success && successfulToolCalls > 0) {
+            logger.info('✅ Successful Tool-Enhanced Query', {
+                queryId,
+                toolSuccessRate: `${toolSuccessRate}%`,
+                toolHops,
+                contentGenerated: result.content?.length > 0,
+                quality: this.assessResponseQuality(result)
+            });
+        }
+    }
+
+    /**
+     * Assess response quality based on various metrics
+     */
+    assessResponseQuality(result) {
+        let quality = 'unknown';
+        
+        if (result.content) {
+            const contentLength = result.content.length;
+            const hasExpansion = result.hasExpansion;
+            const toolsUsed = result.toolsUsed?.length || 0;
+            
+            if (contentLength > 500 && hasExpansion && toolsUsed > 2) {
+                quality = 'excellent';
+            } else if (contentLength > 200 && toolsUsed > 0) {
+                quality = 'good';
+            } else if (contentLength > 100) {
+                quality = 'adequate';
+            } else {
+                quality = 'minimal';
+            }
+        }
+        
+        return quality;
     }
 }
 

@@ -1,6 +1,21 @@
 // PM2 Ecosystem Configuration for Production
 // File: ecosystem.config.js
 
+const constants = {
+    TIME: {
+        FIVE_SECONDS: 5000,
+        THIRTY_SECONDS: 30000,
+        ONE_MINUTE: 60000,
+        TWO_MINUTES: 120000,
+        FIVE_MINUTES: 300000,
+        TEN_MINUTES: 600000,
+        THIRTY_MINUTES: 1800000,
+        ONE_HOUR: 3600000,
+        TWO_HOURS: 7200000,
+        ONE_DAY: 86400000,
+    }
+};
+
 module.exports = {
     apps: [{
         name: 'discord-trading-bot',
@@ -20,12 +35,10 @@ module.exports = {
 
         // Environment variables
         env: {
-            NODE_ENV: 'development',
-            LOG_LEVEL: 'debug'
+            NODE_ENV: 'development'
         },
         env_production: {
-            NODE_ENV: 'production',
-            LOG_LEVEL: 'info'
+            NODE_ENV: 'production'
         },
         env_staging: {
             NODE_ENV: 'staging',
@@ -33,15 +46,15 @@ module.exports = {
         },
 
         // Logging
-        log_file: './logs/pm2-combined.log',
-        out_file: './logs/pm2-out.log',
-        error_file: './logs/pm2-error.log',
+        log_file: './logs/combined.log',
+        out_file: './logs/out.log',
+        error_file: './logs/error.log',
         log_date_format: 'YYYY-MM-DD HH:mm:ss Z',
         merge_logs: true,
 
         // Advanced settings
-        kill_timeout: 5000,
-        listen_timeout: 3000,
+        kill_timeout: constants.TIME.FIVE_SECONDS,
+        listen_timeout: constants.TIME.THIRTY_SECONDS,
         shutdown_with_message: true,
 
         // Health monitoring
@@ -58,13 +71,25 @@ module.exports = {
             '.git',
             '.env*',
             'README.md'
-        ]
+        ],
+
+        // Environment variables
+        env_file: '.env',
+
+        // Performance
+        node_args: '--max-old-space-size=1024',
+
+        // Monitoring
+        pmx: true,
+
+        // Auto restart on file changes (dev only)
+        watch: process.env.NODE_ENV === 'development' ? ['src/', 'services/'] : false,
     }],
 
     deploy: {
         production: {
-            user: 'deploy',
-            host: 'your-server.com',
+            user: 'node',
+            host: 'localhost',
             ref: 'origin/main',
             repo: 'git@github.com:wjb-dev/discord-trade-fast.git',
             path: '/var/www/discord-trading-bot',

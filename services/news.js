@@ -1,16 +1,19 @@
 'use strict';
 
+const constants = require('../src/config/constants');
+
 /**
- * NewsService interface (no implementation).
+ * NewsClient interface (no implementation).
+ * Use to get financial news, earnings, economic data, etc.
  */
-class NewsService {
+class NewsClient {
     /**
      * @param {string} baseUrl
      * @param {{timeoutMs?:number, apiKey?:string}} [opts]
      */
     constructor(baseUrl, opts = {}) {
         this.baseUrl = baseUrl;
-        this.timeoutMs = opts.timeoutMs ?? 12000;
+        this.timeoutMs = opts.timeoutMs ?? constants.SERVICE_TIMEOUTS.NEWS;
         this.apiKey = opts.apiKey;
     }
 
@@ -54,4 +57,4 @@ class NewsService {
     }
 }
 
-module.exports = { NewsService };
+module.exports = { NewsClient };

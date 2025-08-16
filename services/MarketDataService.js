@@ -3,11 +3,12 @@
 
 const axios = require('axios');
 const winston = require('winston');
+const constants = require('../src/config/constants');
 
 class MarketDataService {
     constructor(baseURL, options = {}) {
         this.baseURL = baseURL || process.env.MARKET_DATA_SERVICE_URL;
-        this.timeout = options.timeoutMs || 10000;
+        this.timeout = options.timeoutMs || constants.SERVICE_TIMEOUTS.MARKET_DATA;
         this.apiKey = options.apiKey || process.env.MARKET_DATA_API_KEY;
 
         this.client = axios.create({

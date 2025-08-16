@@ -16,6 +16,30 @@ class MessageHandler {
 
         this.messageCount = 0;
         this.errorCount = 0;
+
+        // Famous trading quotes for random selection
+        this.tradingQuotes = [
+            "The stock market is a device for transferring money from the impatient to the patient. - Warren Buffett",
+            "In the short run, the market is a voting machine, but in the long run, it is a weighing machine. - Benjamin Graham",
+            "The individual investor should act consistently as an investor and not as a speculator. - John C. Bogle",
+            "Risk comes from not knowing what you're doing. - Warren Buffett",
+            "The four most dangerous words in investing are: 'This time it's different.' - Sir John Templeton",
+            "Time is your friend; impulse is your enemy. - John C. Bogle",
+            "The market can stay irrational longer than you can stay solvent. - John Maynard Keynes",
+            "Be fearful when others are greedy, and greedy when others are fearful. - Warren Buffett",
+            "The best investment you can make is in yourself. - Warren Buffett",
+            "Price is what you pay. Value is what you get. - Warren Buffett",
+            "Diversification is protection against ignorance. - Warren Buffett",
+            "The stock market is filled with individuals who know the price of everything, but the value of nothing. - Philip Fisher",
+            "The most important quality for an investor is temperament, not intellect. - Warren Buffett",
+            "It's not whether you're right or wrong that's important, but how much money you make when you're right and how much you lose when you're wrong. - George Soros",
+            "The best way to measure your investing success is not by whether you're beating the market but by whether you've put in place a financial plan and a behavioral discipline that are likely to get you where you want to go. - Benjamin Graham",
+            "Markets are never wrong - opinions are. - Jesse Livermore",
+            "The goal of a successful trader is to make the best trades. Money is secondary. - Alexander Elder",
+            "Trading is not about being right or wrong. It's about being profitable. - Unknown",
+            "The market is always right. The trader is always wrong. - Unknown",
+            "Success in trading is not about being right all the time, it's about being profitable over time. - Unknown"
+        ];
     }
 
     /**
@@ -42,7 +66,16 @@ class MessageHandler {
             }
 
             // Check if message should trigger bot response
-            const shouldRespond = this.shouldRespondToMessage(message);
+            const shouldRespond = await this.shouldRespondToMessage(message);
+
+            // If this is a reply, verify it's actually to a bot message
+            if (shouldRespond.trigger === 'reply') {
+                const isActuallyReplyToBot = await this.isReplyToBotMessage(message.reference.messageId, message.channel);
+                if (!isActuallyReplyToBot) {
+                    // Not a reply to bot, treat as casual trigger instead
+                    shouldRespond.trigger = 'casual';
+                }
+            }
 
             if (!shouldRespond.respond) {
                 // Maybe generate periodic insights
@@ -80,6 +113,28 @@ class MessageHandler {
             // Show typing indicator
             await message.channel.sendTyping();
 
+            // Send immediate thinking message for longer operations (always as reply to user)
+            let thinkingMessage = null;
+            const thinkingText = this.generateThinkingText(query);
+            
+            // Create a rich thinking embed
+            const thinkingEmbed = this.embedBuilder.createBasicEmbed(
+                '🔄 TradeFast is thinking...',
+                thinkingText,
+                0x0099ff // Blue color for thinking
+            );
+            
+            // Add a subtle footer
+            thinkingEmbed.setFooter({ 
+                text: 'Processing your request...',
+                iconURL: this.client.user.displayAvatarURL()
+            });
+            
+            // Add timestamp
+            thinkingEmbed.setTimestamp();
+            
+            thinkingMessage = await message.reply({ embeds: [thinkingEmbed] });
+
             // Process with AI
             const context = {
                 user: message.author.username,
@@ -95,7 +150,7 @@ class MessageHandler {
 
             console.log("CHAT CONTEXT::" + chatContext)
 
-            await this.processAIQuery(message, query, context, chatContext);
+            await this.processAIQuery(message, query, context, chatContext, thinkingMessage);
 
         } catch (error) {
             this.errorCount++;
@@ -123,6 +178,28 @@ class MessageHandler {
 
             // Show typing indicator
             await message.channel.sendTyping();
+
+            // Get a random trading quote
+            const randomQuote = this.tradingQuotes[Math.floor(Math.random() * this.tradingQuotes.length)];
+
+            // Send thinking message for expand request
+            const thinkingText = `🔍 Analyzing recent conversation and preparing detailed expansion...\n\n💭 *"${randomQuote}"*`;
+            const thinkingEmbed = this.embedBuilder.createBasicEmbed(
+                '🔄 TradeFast is thinking...',
+                thinkingText,
+                0x0099ff // Blue color for thinking
+            );
+            
+            // Add a subtle footer
+            thinkingEmbed.setFooter({ 
+                text: 'Processing expansion request...',
+                iconURL: this.client.user.displayAvatarURL()
+            });
+            
+            // Add timestamp
+            thinkingEmbed.setTimestamp();
+            
+            const thinkingMessage = await message.reply({ embeds: [thinkingEmbed] });
 
             // Use ChatHistoryManager to fetch recent channel history
             const messages = await this.chatHistoryManager.fetchChannelHistory(message.channel, {
@@ -298,7 +375,13 @@ Make it detailed, educational, and actionable. Include proper disclaimers.`;
             );
 
             if (aiResponse.success) {
-                await this.sendAIResponse(message, aiResponse, context, chatContext);
+                // Replace thinking message with rich response
+                try {
+                    await this.replaceThinkingMessageWithRichResponse(thinkingMessage, aiResponse, context, message);
+                } catch (editError) {
+                    logger.warn('Could not edit thinking message, sending new response:', editError.message);
+                    await this.sendAIResponse(message, aiResponse, context, chatContext);
+                }
 
                 logger.info('Successfully handled expand request', {
                     ticker: detectedTicker,
@@ -309,19 +392,35 @@ Make it detailed, educational, and actionable. Include proper disclaimers.`;
 
                 return true;
             } else {
+                // Update thinking message with error
+                const errorEmbed = this.embedBuilder.createErrorEmbed(
+                    "I'm having trouble expanding on that right now. Please try again! 🤔"
+                );
+                await thinkingMessage.edit({ embeds: [errorEmbed] });
+                
                 throw new Error(aiResponse.error || 'AI processing failed');
             }
 
         } catch (error) {
             logger.error('Error handling expand request:', error);
 
-            // Send helpful fallback message
-            const fallbackEmbed = this.embedBuilder.createBasicEmbed(
-                '💡 Expand Request Failed',
-                'I had trouble expanding on the recent conversation. Try asking a specific question like:\n• "AAPL technical analysis"\n• "Market outlook for tech stocks"\n• "Bitcoin price prediction"\n• "NVDA earnings analysis"',
-                0xFFA500
-            );
-            await message.reply({ embeds: [fallbackEmbed] });
+            // Update thinking message with error if available
+            if (thinkingMessage) {
+                const fallbackEmbed = this.embedBuilder.createBasicEmbed(
+                    '💡 Expand Request Failed',
+                    'I had trouble expanding on the recent conversation. Try asking a specific question like:\n• "AAPL technical analysis"\n• "Market outlook for tech stocks"\n• "Bitcoin price prediction"\n• "NVDA earnings analysis"',
+                    0xFFA500
+                );
+                await thinkingMessage.edit({ embeds: [fallbackEmbed] });
+            } else {
+                // Send helpful fallback message if no thinking message
+                const fallbackEmbed = this.embedBuilder.createBasicEmbed(
+                    '💡 Expand Request Failed',
+                    'I had trouble expanding on the recent conversation. Try asking a specific question like:\n• "AAPL technical analysis"\n• "Market outlook for tech stocks"\n• "Bitcoin price prediction"\n• "NVDA earnings analysis"',
+                    0xFFA500
+                );
+                await message.reply({ embeds: [fallbackEmbed] });
+            }
             return true;
         }
     }
@@ -338,10 +437,14 @@ Make it detailed, educational, and actionable. Include proper disclaimers.`;
         const botMentioned = message.mentions.has(this.client.user.id);
         const hasPrefix = content.startsWith(this.discordConfig.prefix);
 
-        if (botMentioned || hasPrefix) {
+        // Check if this is a reply to a bot message
+        // Note: This is async but we can't await here, so we'll handle it in the main flow
+        const hasReplyReference = message.reference && message.reference.messageId;
+
+        if (botMentioned || hasPrefix || hasReplyReference) {
             return {
                 respond: true,
-                trigger: botMentioned ? 'mention' : 'prefix',
+                trigger: hasReplyReference ? 'reply' : (botMentioned ? 'mention' : 'prefix'),
                 checkInsights: false
             };
         }
@@ -400,10 +503,56 @@ Make it detailed, educational, and actionable. Include proper disclaimers.`;
      * @param {string} context - context
      * @param {string} chatContext - chat context
      */
-    async processAIQuery(message, query, context, chatContext) {
+    async processAIQuery(message, query, context, chatContext, thinkingMessage = null) {
         try {
-            // Use QueryBatcher if available, otherwise fall back to direct AI processor
+            // Try optimized processing first for market data queries
             let aiResponse;
+            let processingMethod = 'traditional';
+            
+            if (this.queryBatcher && this.queryBatcher.aiProcessor.processQueryOptimized) {
+                try {
+                    // Try optimized processing
+                    aiResponse = await this.queryBatcher.aiProcessor.processQueryOptimized(
+                        query,
+                        message.channel.id,
+                        message.id,
+                        context,
+                        chatContext
+                    );
+                    
+                    // If optimized processing succeeded and returned embeds, use them directly
+                    if (aiResponse.success && aiResponse.embeds && aiResponse.type === 'market_data_optimized') {
+                        logger.info('Using optimized market data response', { 
+                            type: aiResponse.type,
+                            dataPoints: aiResponse.metadata?.dataPoints,
+                            strategy: aiResponse.metadata?.orchestrationStrategy
+                        });
+                        
+                        // Replace thinking message with optimized response
+                        if (thinkingMessage) {
+                            await this.replaceThinkingMessageWithRichResponse(
+                                thinkingMessage,
+                                aiResponse.embeds,
+                                context,
+                                message
+                            );
+                        } else {
+                            // Send optimized response directly
+                            await message.reply({ embeds: aiResponse.embeds });
+                        }
+                        return;
+                    }
+                    
+                    processingMethod = 'optimized';
+                } catch (error) {
+                    logger.warn('Optimized processing failed, falling back to traditional', { 
+                        error: error.message,
+                        query 
+                    });
+                }
+            }
+            
+            // Fall back to traditional processing
             if (this.queryBatcher) {
                 aiResponse = await this.queryBatcher.processQuery(
                     query,
@@ -422,10 +571,26 @@ Make it detailed, educational, and actionable. Include proper disclaimers.`;
                     chatContext
                 );
             }
+            
+            logger.info('AI query processed', { 
+                method: processingMethod,
+                success: aiResponse.success,
+                type: aiResponse.type 
+            });
 
             // Handle response based on success/failure
             if (aiResponse.success) {
-                await this.handleSuccessfulResponse(message, aiResponse, context);
+                // If we have a thinking message, replace it with rich embeds
+                if (thinkingMessage) {
+                    try {
+                        await this.replaceThinkingMessageWithRichResponse(thinkingMessage, aiResponse, context, message);
+                    } catch (editError) {
+                        logger.warn('Could not edit thinking message, sending new response:', editError.message);
+                        await this.handleSuccessfulResponse(message, aiResponse, context);
+                    }
+                } else {
+                    await this.handleSuccessfulResponse(message, aiResponse, context);
+                }
             } else {
                 await this.handleFailedResponse(message, aiResponse);
             }
@@ -468,7 +633,7 @@ Make it detailed, educational, and actionable. Include proper disclaimers.`;
             if (embeds.length > 1) {
                 for (let i = 1; i < embeds.length; i++) {
                     embeds[i].setTitle(`Response (${i + 1}/${embeds.length})`);
-                    await message.channel.send({ embeds: [embeds[i]] });
+                    await message.reply({ embeds: [embeds[i]] });
                 }
             }
 
@@ -706,7 +871,7 @@ Make it detailed, educational, and actionable. Include proper disclaimers.`;
 
             // Send additional embeds as follow-ups
             for (let i = 1; i < embeds.length; i++) {
-                await message.channel.send({ embeds: [embeds[i]] });
+                await message.reply({ embeds: [embeds[i]] });
             }
 
             return sentMessage; // Return the first message for expansion tracking
@@ -798,6 +963,130 @@ Make it detailed, educational, and actionable. Include proper disclaimers.`;
                 ((this.messageCount - this.errorCount) / this.messageCount * 100).toFixed(2) + '%' :
                 '100%'
         };
+    }
+
+    /**
+     * Check if a message is a reply to a bot message
+     * @param {string} messageId - The referenced message ID
+     * @param {Object} channel - Discord channel object
+     * @returns {boolean} - True if reply to bot message
+     */
+    async isReplyToBotMessage(messageId, channel) {
+        try {
+            const referencedMessage = await channel.messages.fetch(messageId);
+            return referencedMessage.author.id === this.client.user.id;
+        } catch (error) {
+            logger.debug('Could not fetch referenced message:', error.message);
+            return false;
+        }
+    }
+
+    /**
+     * Replace thinking message with rich response embeds
+     * @param {Object} thinkingMessage - The thinking message to replace
+     * @param {Object} aiResponse - AI response data
+     * @param {Object} context - Request context
+     * @param {Object} originalMessage - Original user message
+     */
+    async replaceThinkingMessageWithRichResponse(thinkingMessage, aiResponse, context, originalMessage) {
+        try {
+            // Create rich embeds from AI response
+            const chatContext = this.chatHistoryManager.analyzeRecentChat(originalMessage.channel.id);
+            const embeds = this.embedBuilder.createMultipleEmbeds(
+                aiResponse.content,
+                aiResponse.type,
+                context,
+                chatContext
+            );
+
+            if (embeds.length === 0) {
+                logger.warn('No embeds created from AI response for thinking message replacement', {
+                    responseLength: aiResponse.content?.length,
+                    responseType: aiResponse.type
+                });
+                // Fall back to simple text replacement
+                await thinkingMessage.edit(aiResponse.content);
+                return;
+            }
+
+            // Replace thinking message with first embed
+            await thinkingMessage.edit({ embeds: [embeds[0]] });
+
+            // Send additional embeds as follow-ups if needed
+            if (embeds.length > 1) {
+                for (let i = 1; i < embeds.length; i++) {
+                    embeds[i].setTitle(`Response (${i + 1}/${embeds.length})`);
+                    await originalMessage.reply({ embeds: [embeds[i]] });
+                }
+            }
+
+            // Handle expansion data if available
+            if (aiResponse.hasExpansion && aiResponse.expansionData) {
+                this.storeExpandableResponse(thinkingMessage.id, originalMessage.channel.id, aiResponse.expansionData);
+            }
+
+            // Add batch optimization indicator if response was optimized
+            if (aiResponse.batchOptimized) {
+                try {
+                    await thinkingMessage.react('⚡');
+                } catch (reactionError) {
+                    logger.debug('Could not add optimization indicator reaction:', reactionError.message);
+                }
+            }
+
+            logger.info('Thinking message replaced with rich response', {
+                user: originalMessage.author.username,
+                channel: originalMessage.channel.name,
+                responseType: aiResponse.type,
+                embedCount: embeds.length
+            });
+
+        } catch (error) {
+            logger.error('Failed to replace thinking message with rich response:', error);
+            throw error; // Re-throw to trigger fallback
+        }
+    }
+
+    /**
+     * Generate appropriate thinking text based on query
+     * @param {string} query - User query
+     * @returns {string} - Thinking message text
+     */
+    generateThinkingText(query) {
+        if (!query) return 'Analyzing your request...';
+        
+        const lowerQuery = query.toLowerCase();
+        
+        // Get a random trading quote
+        const randomQuote = this.tradingQuotes[Math.floor(Math.random() * this.tradingQuotes.length)];
+        
+        // Market data specific messages
+        if (lowerQuery.includes('level') || lowerQuery.includes('support') || lowerQuery.includes('resistance')) {
+            return `📊 Analyzing support and resistance levels...\n\n💭 *"${randomQuote}"*`;
+        }
+        if (lowerQuery.includes('price') || lowerQuery.includes('quote')) {
+            return `💰 Fetching current market prices...\n\n💭 *"${randomQuote}"*`;
+        }
+        if (lowerQuery.includes('bar') || lowerQuery.includes('chart')) {
+            return `📈 Analyzing price charts and patterns...\n\n💭 *"${randomQuote}"*`;
+        }
+        if (lowerQuery.includes('change') || lowerQuery.includes('percent')) {
+            return `📊 Calculating price changes and percentages...\n\n💭 *"${randomQuote}"*`;
+        }
+        
+        // Trading analysis messages
+        if (lowerQuery.includes('analyze') || lowerQuery.includes('analysis')) {
+            return `🔍 Performing comprehensive market analysis...\n\n💭 *"${randomQuote}"*`;
+        }
+        if (lowerQuery.includes('trend') || lowerQuery.includes('pattern')) {
+            return `📊 Identifying market trends and patterns...\n\n💭 *"${randomQuote}"*`;
+        }
+        if (lowerQuery.includes('compare') || lowerQuery.includes('vs')) {
+            return `⚖️ Comparing market data and performance...\n\n💭 *"${randomQuote}"*`;
+        }
+        
+        // General messages with random quote
+        return `Analyzing your request...\n\n💭 *"${randomQuote}"*`;
     }
 
 }

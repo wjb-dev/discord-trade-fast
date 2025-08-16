@@ -1,16 +1,19 @@
 'use strict';
 
+const constants = require('../src/config/constants');
+
 /**
- * TechnicalAnalysisService interface (no implementation).
+ * TechnicalAnalysisClient interface (no implementation).
+ * Use to get technical indicators, chart patterns, etc.
  */
-class TechnicalAnalysisService {
+class TechnicalAnalysisClient {
     /**
      * @param {string} baseUrl
      * @param {{timeoutMs?:number, apiKey?:string}} [opts]
      */
     constructor(baseUrl, opts = {}) {
         this.baseUrl = baseUrl;
-        this.timeoutMs = opts.timeoutMs ?? 12000;
+        this.timeoutMs = opts.timeoutMs ?? constants.SERVICE_TIMEOUTS.TECHNICAL_ANALYSIS;
         this.apiKey = opts.apiKey;
     }
 
@@ -39,4 +42,4 @@ class TechnicalAnalysisService {
     }
 }
 
-module.exports = { TechnicalAnalysisService };
+module.exports = { TechnicalAnalysisClient };

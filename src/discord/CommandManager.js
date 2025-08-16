@@ -117,7 +117,7 @@ class CommandManager {
             handler: this.handleStatusCommand.bind(this)
         });
 
-        logger.info(`Streamlined to ${this.commands.size} powerful commands`);
+
     }
 
     /**

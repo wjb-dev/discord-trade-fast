@@ -1,14 +1,15 @@
 // src/core/MemoryOptimizer.js - Automatic memory management
 const logger = require('./Logger');
+const constants = require('../config/constants');
 
 class MemoryOptimizer {
     constructor(components = [], options = {}) {
         this.components = components;
         this.options = {
-            checkInterval: options.checkInterval || 30000, // 30 seconds
-            heapThreshold: options.heapThreshold || 0.8,    // 80% heap usage
-            rssThreshold: options.rssThreshold || 1.5,      // 1.5GB RSS
-            forceGCThreshold: options.forceGCThreshold || 0.9, // 90% for forced GC
+            checkInterval: options.checkInterval || constants.TIME.THIRTY_SECONDS,
+            heapThreshold: options.heapThreshold || constants.MEMORY.HEAP_WARNING_THRESHOLD,
+            rssThreshold: options.rssThreshold || constants.MEMORY.RSS_WARNING_THRESHOLD,
+            forceGCThreshold: options.forceGCThreshold || constants.MEMORY.HEAP_CRITICAL_THRESHOLD,
             cleanupAggressive: options.cleanupAggressive || false,
             enableLogging: options.enableLogging !== false
         };
@@ -37,12 +38,7 @@ class MemoryOptimizer {
             ['InsightsGenerator', this.cleanupInsightsGenerator.bind(this)]
         ]);
 
-        logger.info('MemoryOptimizer initialized', {
-            components: this.components.length,
-            checkInterval: this.options.checkInterval,
-            heapThreshold: this.options.heapThreshold,
-            rssThreshold: this.options.rssThreshold
-        });
+
     }
 
     /**
@@ -56,7 +52,7 @@ class MemoryOptimizer {
             this.checkMemoryUsage();
         }, this.options.checkInterval);
 
-        logger.info('Memory monitoring started');
+
     }
 
     /**
@@ -276,16 +272,16 @@ class MemoryOptimizer {
      */
     optimizeMapStructures(component, level) {
         const maxSizes = level === 'aggressive' ?
-            { chatHistory: 500, expandableResponses: 25, insightsCache: 20 } :
-            { chatHistory: 1000, expandableResponses: 50, insightsCache: 30 };
+            { chatHistory: constants.MEMORY.AGGRESSIVE_CHAT_HISTORY, expandableResponses: constants.MEMORY.AGGRESSIVE_EXPANDABLE_RESPONSES, insightsCache: constants.MEMORY.AGGRESSIVE_INSIGHTS_CACHE } :
+            { chatHistory: constants.MEMORY.NORMAL_CHAT_HISTORY, expandableResponses: constants.MEMORY.NORMAL_EXPANDABLE_RESPONSES, insightsCache: constants.MEMORY.NORMAL_INSIGHTS_CACHE };
 
         Object.keys(component).forEach(key => {
             const value = component[key];
 
             if (value instanceof Map) {
-                this.optimizeMap(value, key, maxSizes[key] || 100);
+                this.optimizeMap(value, key, maxSizes[key] || constants.MEMORY_OPTIMIZATION.DEFAULT_MAP_SIZE);
             } else if (value instanceof Set) {
-                this.optimizeSet(value, key, maxSizes[key] || 50);
+                this.optimizeSet(value, key, maxSizes[key] || constants.MEMORY_OPTIMIZATION.DEFAULT_SET_SIZE);
             }
         });
     }
@@ -377,7 +373,7 @@ class MemoryOptimizer {
         Object.keys(component).forEach(key => {
             const value = component[key];
 
-            if (Array.isArray(value) && value.length > 1000) {
+            if (Array.isArray(value) && value.length > constants.MEMORY.MAX_MESSAGES_PER_CHANNEL) {
                 // Keep only recent entries for large arrays
                 const keepCount = Math.floor(value.length * 0.7);
                 component[key] = value.slice(-keepCount);
@@ -395,8 +391,8 @@ class MemoryOptimizer {
 
     async cleanupChatHistory(component, level) {
         if (component.chatHistory instanceof Map) {
-            const maxChannels = level === 'aggressive' ? 50 : 100;
-            const maxMessagesPerChannel = level === 'aggressive' ? 500 : 1000;
+            const maxChannels = level === 'aggressive' ? constants.MEMORY_OPTIMIZATION.MAX_CHANNELS_AGGRESSIVE : constants.MEMORY_OPTIMIZATION.MAX_CHANNELS_NORMAL;
+            const maxMessagesPerChannel = level === 'aggressive' ? constants.MEMORY.AGGRESSIVE_CHAT_HISTORY : constants.MEMORY.NORMAL_CHAT_HISTORY;
 
             // Remove least active channels if too many
             if (component.chatHistory.size > maxChannels) {
@@ -419,7 +415,7 @@ class MemoryOptimizer {
 
         // Clean context analysis cache more aggressively
         if (component.contextAnalysis instanceof Map) {
-            const maxAge = level === 'aggressive' ? 60000 : 120000; // 1-2 minutes
+            const maxAge = level === 'aggressive' ? constants.MEMORY_OPTIMIZATION.CONTEXT_ANALYSIS_AGGRESSIVE : constants.MEMORY_OPTIMIZATION.CONTEXT_ANALYSIS_NORMAL;
             const now = Date.now();
 
             for (const [channelId, data] of component.contextAnalysis.entries()) {
@@ -433,7 +429,7 @@ class MemoryOptimizer {
     async cleanupAIProcessor(component, level) {
         // Clean expandable responses more aggressively
         if (component.expandableResponses instanceof Map) {
-            const maxAge = level === 'aggressive' ? 120000 : 300000; // 2-5 minutes
+            const maxAge = level === 'aggressive' ? constants.MEMORY_OPTIMIZATION.EXPANDABLE_RESPONSES_AGGRESSIVE : constants.MEMORY_OPTIMIZATION.EXPANDABLE_RESPONSES_NORMAL;
             const now = Date.now();
 
             for (const [messageId, data] of component.expandableResponses.entries()) {
@@ -458,7 +454,7 @@ class MemoryOptimizer {
 
     async cleanupContextManager(component, level) {
         if (component.conversationThreads instanceof Map) {
-            const maxAge = level === 'aggressive' ? 3600000 : 7200000; // 1-2 hours
+            const maxAge = level === 'aggressive' ? constants.MEMORY_OPTIMIZATION.CONVERSATION_THREADS_AGGRESSIVE : constants.MEMORY_OPTIMIZATION.CONVERSATION_THREADS_NORMAL;
             const now = Date.now();
 
             for (const [channelId, thread] of component.conversationThreads.entries()) {
@@ -473,7 +469,7 @@ class MemoryOptimizer {
     async cleanupQueryBatcher(component, level) {
         // Clear any pending queries that are too old
         if (Array.isArray(component.pendingQueries)) {
-            const maxAge = level === 'aggressive' ? 5000 : 10000; // 5-10 seconds
+            const maxAge = level === 'aggressive' ? constants.MEMORY_OPTIMIZATION.PENDING_QUERIES_AGGRESSIVE : constants.MEMORY_OPTIMIZATION.PENDING_QUERIES_NORMAL;
             const now = Date.now();
 
             component.pendingQueries = component.pendingQueries.filter(query =>
@@ -485,7 +481,7 @@ class MemoryOptimizer {
     async cleanupInsightsGenerator(component, level) {
         // Clean insights cache
         if (component.insightsCache instanceof Map) {
-            const maxAge = level === 'aggressive' ? 300000 : 600000; // 5-10 minutes
+            const maxAge = level === 'aggressive' ? constants.MEMORY_OPTIMIZATION.INSIGHTS_CACHE_AGGRESSIVE : constants.MEMORY_OPTIMIZATION.INSIGHTS_CACHE_NORMAL;
             const now = Date.now();
 
             for (const [key, data] of component.insightsCache.entries()) {
@@ -516,7 +512,7 @@ class MemoryOptimizer {
      * @returns {Promise} - Promise that resolves after GC
      */
     async waitForGC() {
-        return new Promise(resolve => setTimeout(resolve, 100));
+        return new Promise(resolve => setTimeout(resolve, constants.MEMORY_OPTIMIZATION.OPTIMIZATION_DELAY));
     }
 
     /**
@@ -527,7 +523,7 @@ class MemoryOptimizer {
         this.memoryHistory.push(usage);
 
         // Keep only last 100 measurements
-        if (this.memoryHistory.length > 100) {
+        if (this.memoryHistory.length > constants.MEMORY_OPTIMIZATION.MAX_MEMORY_HISTORY) {
             this.memoryHistory.shift();
         }
 
@@ -561,7 +557,7 @@ class MemoryOptimizer {
             });
 
             // Trigger aggressive optimization
-            setTimeout(() => this.optimizeMemory('aggressive'), 1000);
+            setTimeout(() => this.optimizeMemory('aggressive'), constants.TIME.ONE_SECOND);
         }
     }
 
@@ -644,9 +640,9 @@ class MemoryOptimizer {
      * @param {string} level - Optimization level
      */
     optimizeChatHistory(component, level) {
-        const maxChannels = level === 'aggressive' ? 50 : 100;
-        const maxMessagesPerChannel = level === 'aggressive' ? 500 : 1000;
-        const maxAnalysisAge = level === 'aggressive' ? 300000 : 600000; // 5-10 minutes
+        const maxChannels = level === 'aggressive' ? constants.MEMORY_OPTIMIZATION.MAX_CHANNELS_AGGRESSIVE : constants.MEMORY_OPTIMIZATION.MAX_CHANNELS_NORMAL;
+        const maxMessagesPerChannel = level === 'aggressive' ? constants.MEMORY.AGGRESSIVE_CHAT_HISTORY : constants.MEMORY.NORMAL_CHAT_HISTORY;
+        const maxAnalysisAge = level === 'aggressive' ? constants.MEMORY_OPTIMIZATION.INSIGHTS_CACHE_AGGRESSIVE : constants.MEMORY_OPTIMIZATION.INSIGHTS_CACHE_NORMAL;
 
         try {
             // Optimize main chat history storage
@@ -707,13 +703,13 @@ class MemoryOptimizer {
 
             // Optimize message index if it exists
             if (component.messageIndex instanceof Map) {
-                const maxIndexEntries = level === 'aggressive' ? 1000 : 2000;
+                const maxIndexEntries = level === 'aggressive' ? constants.MEMORY_OPTIMIZATION.MAX_INDEX_ENTRIES_AGGRESSIVE : constants.MEMORY_OPTIMIZATION.MAX_INDEX_ENTRIES_NORMAL;
                 this.optimizeMap(component.messageIndex, 'messageIndex', maxIndexEntries);
             }
 
             // Optimize user activity tracking
             if (component.userActivity instanceof Map) {
-                const maxUserEntries = level === 'aggressive' ? 200 : 500;
+                const maxUserEntries = level === 'aggressive' ? constants.MEMORY_OPTIMIZATION.MAX_USER_ENTRIES_AGGRESSIVE : constants.MEMORY_OPTIMIZATION.MAX_USER_ENTRIES_NORMAL;
                 this.optimizeMap(component.userActivity, 'userActivity', maxUserEntries);
             }
 
@@ -730,10 +726,10 @@ class MemoryOptimizer {
      * @param {string} level - Optimization level
      */
     optimizeAIProcessor(component, level) {
-        const maxExpandableResponses = level === 'aggressive' ? 25 : 50;
-        const maxChannelExpandables = level === 'aggressive' ? 20 : 40;
-        const maxCacheEntries = level === 'aggressive' ? 100 : 200;
-        const maxResponseAge = level === 'aggressive' ? 300000 : 600000; // 5-10 minutes
+        const maxExpandableResponses = level === 'aggressive' ? constants.MEMORY.AGGRESSIVE_EXPANDABLE_RESPONSES : constants.MEMORY.NORMAL_EXPANDABLE_RESPONSES;
+        const maxChannelExpandables = level === 'aggressive' ? constants.MEMORY_OPTIMIZATION.MAX_CHANNEL_EXPANDABLES_AGGRESSIVE : constants.MEMORY_OPTIMIZATION.MAX_CHANNEL_EXPANDABLES_NORMAL;
+        const maxCacheEntries = level === 'aggressive' ? constants.MEMORY_OPTIMIZATION.MAX_CACHE_ENTRIES_AGGRESSIVE : constants.MEMORY_OPTIMIZATION.MAX_CACHE_ENTRIES_NORMAL;
+        const maxResponseAge = level === 'aggressive' ? constants.MEMORY_OPTIMIZATION.INSIGHTS_CACHE_AGGRESSIVE : constants.MEMORY_OPTIMIZATION.INSIGHTS_CACHE_NORMAL;
 
         try {
             // Optimize expandable responses storage
@@ -836,11 +832,11 @@ class MemoryOptimizer {
      * @param {string} level - Optimization level
      */
     optimizeContextManager(component, level) {
-        const maxConversationThreads = level === 'aggressive' ? 30 : 60;
-        const maxTopicTransitions = level === 'aggressive' ? 50 : 100;
-        const maxContextCache = level === 'aggressive' ? 100 : 200;
-        const maxThreadAge = level === 'aggressive' ? 3600000 : 7200000; // 1-2 hours
-        const maxPatternHistory = level === 'aggressive' ? 500 : 1000;
+        const maxConversationThreads = level === 'aggressive' ? constants.MEMORY_OPTIMIZATION.MAX_CONVERSATION_THREADS_AGGRESSIVE : constants.MEMORY_OPTIMIZATION.MAX_CONVERSATION_THREADS_NORMAL;
+        const maxTopicTransitions = level === 'aggressive' ? constants.MEMORY_OPTIMIZATION.MAX_TOPIC_TRANSITIONS_AGGRESSIVE : constants.MEMORY_OPTIMIZATION.MAX_TOPIC_TRANSITIONS_NORMAL;
+        const maxContextCache = level === 'aggressive' ? constants.MEMORY_OPTIMIZATION.MAX_CONTEXT_CACHE_AGGRESSIVE : constants.MEMORY_OPTIMIZATION.MAX_CONTEXT_CACHE_NORMAL;
+        const maxThreadAge = level === 'aggressive' ? constants.MEMORY_OPTIMIZATION.CONVERSATION_THREADS_AGGRESSIVE : constants.MEMORY_OPTIMIZATION.CONVERSATION_THREADS_NORMAL;
+        const maxPatternHistory = level === 'aggressive' ? constants.MEMORY.AGGRESSIVE_CHAT_HISTORY : constants.MEMORY.NORMAL_CHAT_HISTORY;
 
         try {
             // Optimize conversation threads
@@ -885,19 +881,19 @@ class MemoryOptimizer {
 
             // Optimize pattern recognition data
             if (component.conversationalPatterns instanceof Map) {
-                const maxPatterns = level === 'aggressive' ? 200 : 400;
+                const maxPatterns = level === 'aggressive' ? constants.MEMORY_OPTIMIZATION.MAX_PATTERNS_AGGRESSIVE : constants.MEMORY_OPTIMIZATION.MAX_PATTERNS_NORMAL;
                 this.optimizeMap(component.conversationalPatterns, 'conversationalPatterns', maxPatterns);
             }
 
             // Optimize user behavior tracking
             if (component.userBehaviorPatterns instanceof Map) {
-                const maxUserPatterns = level === 'aggressive' ? 100 : 200;
+                const maxUserPatterns = level === 'aggressive' ? constants.MEMORY_OPTIMIZATION.MAX_USER_PATTERNS_AGGRESSIVE : constants.MEMORY_OPTIMIZATION.MAX_USER_PATTERNS_NORMAL;
                 this.optimizeMap(component.userBehaviorPatterns, 'userBehaviorPatterns', maxUserPatterns);
             }
 
             // Optimize temporal context data
             if (component.temporalContext instanceof Map) {
-                const maxTemporalEntries = level === 'aggressive' ? 50 : 100;
+                const maxTemporalEntries = level === 'aggressive' ? constants.MEMORY_OPTIMIZATION.MAX_TEMPORAL_ENTRIES_AGGRESSIVE : constants.MEMORY_OPTIMIZATION.MAX_TEMPORAL_ENTRIES_NORMAL;
                 this.optimizeMap(component.temporalContext, 'temporalContext', maxTemporalEntries);
             }
 
@@ -913,7 +909,7 @@ class MemoryOptimizer {
 
             // Optimize relationship matrices if present
             if (component.topicRelationships instanceof Map) {
-                const maxRelationships = level === 'aggressive' ? 300 : 600;
+                const maxRelationships = level === 'aggressive' ? constants.MEMORY_OPTIMIZATION.MAX_RELATIONSHIPS_AGGRESSIVE : constants.MEMORY_OPTIMIZATION.MAX_RELATIONSHIPS_NORMAL;
                 this.optimizeMap(component.topicRelationships, 'topicRelationships', maxRelationships);
             }
 
@@ -930,8 +926,8 @@ class MemoryOptimizer {
      * @param {string} level - Optimization level
      */
     optimizeToolOrchestrator(toolOrchestrator, level) {
-        const maxWorkflowHistory = level === 'aggressive' ? 50 : 100;
-        const maxToolResults = level === 'aggressive' ? 30 : 60;
+        const maxWorkflowHistory = level === 'aggressive' ? constants.MEMORY_OPTIMIZATION.MAX_WORKFLOW_HISTORY_AGGRESSIVE : constants.MEMORY_OPTIMIZATION.MAX_WORKFLOW_HISTORY_NORMAL;
+        const maxToolResults = level === 'aggressive' ? constants.MEMORY_OPTIMIZATION.MAX_TOOL_RESULTS_AGGRESSIVE : constants.MEMORY_OPTIMIZATION.MAX_TOOL_RESULTS_NORMAL;
 
         try {
             // Optimize workflow execution history
@@ -946,7 +942,7 @@ class MemoryOptimizer {
 
             // Optimize performance metrics
             if (Array.isArray(toolOrchestrator.performanceMetrics)) {
-                const maxMetrics = level === 'aggressive' ? 200 : 500;
+                const maxMetrics = level === 'aggressive' ? constants.MEMORY_OPTIMIZATION.MAX_PATTERNS_AGGRESSIVE : constants.MEMORY_OPTIMIZATION.MAX_METRICS;
                 if (toolOrchestrator.performanceMetrics.length > maxMetrics) {
                     const before = toolOrchestrator.performanceMetrics.length;
                     toolOrchestrator.performanceMetrics = toolOrchestrator.performanceMetrics.slice(-maxMetrics);

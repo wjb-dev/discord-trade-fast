@@ -1,5 +1,7 @@
 'use strict';
 
+const constants = require('../src/config/constants');
+
 /**
  * AnalyticsClient interface (no implementation).
  * Use to log query analytics, insight metrics, costs, etc.
@@ -11,7 +13,7 @@ class AnalyticsClient {
      */
     constructor(baseUrl, opts = {}) {
         this.baseUrl = baseUrl;
-        this.timeoutMs = opts.timeoutMs ?? 5000;
+        this.timeoutMs = opts.timeoutMs ?? constants.SERVICE_TIMEOUTS.ANALYTICS;
         this.apiKey = opts.apiKey;
     }
 

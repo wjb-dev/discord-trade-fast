@@ -1,6 +1,7 @@
 // src/discord/DiscordClient.js
 const { Client, GatewayIntentBits, Events, ActivityType } = require('discord.js');
 const config = require('../config');
+const constants = require('../config/constants');
 const logger = require('../core/Logger');
 
 class DiscordClient {
@@ -9,7 +10,7 @@ class DiscordClient {
         this.isReady = false;
         this.reconnectAttempts = 0;
         this.maxReconnectAttempts = 5;
-        this.reconnectDelay = 5000; // 5 seconds
+        this.reconnectDelay = constants.DISCORD.RECONNECT_DELAY;
 
         this.discordConfig = config.getDiscordConfig();
 
@@ -32,7 +33,7 @@ class DiscordClient {
                 repliedUser: false
             },
             rest: {
-                timeout: 30000,
+                timeout: constants.SERVICE_TIMEOUTS.AI_MODEL,
                 retries: 3
             },
             ws: {
@@ -193,19 +194,72 @@ class DiscordClient {
      * Start the Discord client
      * @returns {Promise} - Login promise
      */
-    async start() {
+        async start() {
+        const startTime = Date.now();
+        
         try {
-            logger.info('Starting Discord client...');
+            // Debug logging to understand config structure
+            logger.info('🔍 Discord config debug info', {
+                hasDiscordConfig: !!this.discordConfig,
+                configKeys: this.discordConfig ? Object.keys(this.discordConfig) : 'no config',
+                hasToken: !!this.discordConfig?.token,
+                hasClientId: !!this.discordConfig?.clientId,
+                timestamp: new Date().toISOString()
+            });
+            
+            // Log environment variable status
+            logger.info('🔍 Environment variables status', {
+                DISCORD_TOKEN: !!process.env.DISCORD_TOKEN ? '✅ Set' : '❌ Missing',
+                CLIENT_ID: !!process.env.CLIENT_ID ? '✅ Set' : '❌ Missing',
+                GUILD_ID: !!process.env.GUILD_ID ? '✅ Set' : '❌ Missing',
+                NODE_ENV: process.env.NODE_ENV || 'development',
+                timestamp: new Date().toISOString()
+            });
+            
+            logger.info('🤖 Starting Discord client...', {
+                clientId: this.discordConfig?.clientId || 'not set',
+                intents: this.getRequiredIntents().map(intent => intent.toString()),
+                timestamp: new Date().toISOString()
+            });
 
-            if (!this.discordConfig.token) {
-                throw new Error('Discord token is required');
+            if (!this.discordConfig?.token) {
+                logger.error('❌ Discord token missing from environment', {
+                    hasDiscordToken: !!process.env.DISCORD_TOKEN,
+                    hasClientId: !!process.env.CLIENT_ID,
+                    environment: process.env.NODE_ENV || 'development',
+                    timestamp: new Date().toISOString()
+                });
+                throw new Error('Discord token is required (DISCORD_TOKEN environment variable)');
+            }
+            
+            if (!this.discordConfig?.clientId) {
+                logger.error('❌ Discord client ID missing from environment', {
+                    hasDiscordToken: !!process.env.DISCORD_TOKEN,
+                    hasClientId: !!process.env.CLIENT_ID,
+                    environment: process.env.NODE_ENV || 'development',
+                    timestamp: new Date().toISOString()
+                });
+                throw new Error('Discord client ID is required (CLIENT_ID environment variable)');
             }
 
+            logger.info('🔐 Logging into Discord...');
             await this.client.login(this.discordConfig.token);
-            logger.info('Discord client login successful');
+            logger.info('✅ Discord client login successful');
+            
+            const startupTime = Date.now() - startTime;
+            logger.info('🎉 Discord client started successfully', {
+                startupTime: `${startupTime}ms`,
+                timestamp: new Date().toISOString()
+            });
 
         } catch (error) {
-            logger.error('Failed to start Discord client:', error);
+            const startupTime = Date.now() - startTime;
+            logger.error('💥 Failed to start Discord client', {
+                error: error.message,
+                stack: error.stack,
+                startupTime: `${startupTime}ms`,
+                timestamp: new Date().toISOString()
+            });
             throw error;
         }
     }
@@ -278,7 +332,7 @@ class DiscordClient {
                 this.client.user.setActivity(activities[currentIndex]);
                 currentIndex = (currentIndex + 1) % activities.length;
             }
-        }, 300000); // Change every 5 minutes
+        }, constants.DISCORD.PRESENCE_UPDATE_INTERVAL); // Change every 5 minutes
     }
 
     /**

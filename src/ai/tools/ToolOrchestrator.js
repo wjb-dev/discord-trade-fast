@@ -16,7 +16,17 @@ class ToolOrchestrator {
      * Analyze query and determine optimal tool workflow
      */
     planToolWorkflow(query, context = {}) {
+        const workflowId = `workflow_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+        
+        logger.info('🛠️ Planning Tool Workflow', {
+            workflowId,
+            query: query.substring(0, 100) + (query.length > 100 ? '...' : ''),
+            contextKeys: Object.keys(context),
+            availableTools: Object.keys(this.toolsByName || {})
+        });
+
         const workflow = {
+            id: workflowId,
             strategy: 'single', // single, parallel, sequential
             tools: [],
             priority: 'standard' // standard, urgent, background
@@ -24,6 +34,12 @@ class ToolOrchestrator {
 
         // Detect query patterns
         const patterns = this.analyzeQueryPatterns(query, context);
+        
+        logger.info('🔍 Query Patterns Detected', {
+            workflowId,
+            patterns,
+            queryLength: query.length
+        });
 
         if (patterns.hasSymbol && patterns.needsAnalysis) {
             workflow.strategy = 'sequential';
@@ -32,23 +48,52 @@ class ToolOrchestrator {
                 { name: 'web_search', args: { query: `${patterns.symbol} news today` } },
                 { name: 'get_chat_history', args: { limit: 10 } }
             ];
+            logger.info('📊 Sequential Analysis Workflow Planned', {
+                workflowId,
+                strategy: workflow.strategy,
+                tools: workflow.tools.map(t => t.name),
+                symbol: patterns.symbol
+            });
         } else if (patterns.hasSymbol && patterns.isPriceCheck) {
             workflow.strategy = 'single';
             workflow.tools = [
                 { name: 'get_price', args: { symbol: patterns.symbol } }
             ];
+            logger.info('💰 Single Price Check Workflow Planned', {
+                workflowId,
+                strategy: workflow.strategy,
+                tools: workflow.tools.map(t => t.name),
+                symbol: patterns.symbol
+            });
         } else if (patterns.isMarketQuery) {
             workflow.strategy = 'parallel';
             workflow.tools = [
                 { name: 'web_search', args: { query: 'market news today' } },
                 { name: 'get_channel_context', args: {} }
             ];
+            logger.info('📈 Parallel Market Query Workflow Planned', {
+                workflowId,
+                strategy: workflow.strategy,
+                tools: workflow.tools.map(t => t.name)
+            });
         } else if (patterns.needsContext) {
             workflow.strategy = 'single';
             workflow.tools = [
                 { name: 'get_chat_history', args: { limit: 5 } }
             ];
+            logger.info('💬 Context Workflow Planned', {
+                workflowId,
+                strategy: workflow.strategy,
+                tools: workflow.tools.map(t => t.name)
+            });
         }
+
+        logger.info('✅ Tool Workflow Planning Complete', {
+            workflowId,
+            finalStrategy: workflow.strategy,
+            finalToolCount: workflow.tools.length,
+            finalTools: workflow.tools.map(t => t.name)
+        });
 
         return workflow;
     }
@@ -59,88 +104,235 @@ class ToolOrchestrator {
     async executeWorkflow(workflow, channelId, query) {
         this.executionStats.workflows++;
         const results = {};
+        
+        logger.info('🚀 Executing Tool Workflow', {
+            workflowId: workflow.id,
+            strategy: workflow.strategy,
+            toolCount: workflow.tools.length,
+            tools: workflow.tools.map(t => t.name),
+            channelId,
+            query: query?.substring(0, 100) || 'N/A'
+        });
 
         try {
+            let result;
             switch (workflow.strategy) {
                 case 'sequential':
-                    return await this.executeSequential(workflow.tools, channelId, results);
-
+                    result = await this.executeSequential(workflow.tools, channelId, results, workflow.id);
+                    break;
                 case 'parallel':
-                    return await this.executeParallel(workflow.tools, channelId, results);
-
+                    result = await this.executeParallel(workflow.tools, channelId, results, workflow.id);
+                    break;
                 case 'single':
                 default:
-                    return await this.executeSingle(workflow.tools[0], channelId, results);
+                    result = await this.executeSingle(workflow.tools[0], channelId, results, workflow.id);
+                    break;
             }
+            
+            logger.info('✅ Tool Workflow Execution Complete', {
+                workflowId: workflow.id,
+                success: result.success,
+                resultCount: Object.keys(result.results || {}).length,
+                strategy: workflow.strategy
+            });
+            
+            return result;
         } catch (error) {
-            logger.error('Tool workflow execution failed:', error);
+            logger.error('❌ Tool Workflow Execution Failed', {
+                workflowId: workflow.id,
+                error: error.message,
+                stack: error.stack,
+                strategy: workflow.strategy
+            });
             return { success: false, error: error.message };
         }
     }
 
-    async executeSequential(tools, channelId, results) {
-        for (const toolConfig of tools) {
+    async executeSequential(tools, channelId, results, workflowId) {
+        logger.info('🔄 Executing Sequential Tool Workflow', {
+            workflowId,
+            toolCount: tools.length,
+            tools: tools.map(t => t.name)
+        });
+        
+        for (let i = 0; i < tools.length; i++) {
+            const toolConfig = tools[i];
+            logger.info(`🛠️ Executing Sequential Tool ${i + 1}/${tools.length}`, {
+                workflowId,
+                toolName: toolConfig.name,
+                toolIndex: i + 1,
+                totalTools: tools.length
+            });
+            
             // Auto-inject channelId for Discord tools
             if (this.isDiscordTool(toolConfig.name)) {
                 toolConfig.args.channelId = channelId;
+                logger.info('🔧 Auto-injected channelId for Discord tool', {
+                    workflowId,
+                    toolName: toolConfig.name
+                });
             }
 
-            const result = await this.executeTool(toolConfig);
+            const result = await this.executeTool(toolConfig, workflowId);
             results[toolConfig.name] = result;
+            
+            logger.info(`✅ Sequential Tool ${i + 1}/${tools.length} Completed`, {
+                workflowId,
+                toolName: toolConfig.name,
+                success: result.success,
+                resultSize: JSON.stringify(result).length
+            });
 
             // Use previous results to enhance next tool calls
             if (toolConfig.name === 'get_comprehensive_data' && result.symbol) {
                 // Update subsequent tools with symbol info
                 this.enhanceToolsWithSymbol(tools, result.symbol);
+                logger.info('🔧 Enhanced subsequent tools with symbol info', {
+                    workflowId,
+                    symbol: result.symbol
+                });
             }
         }
+        
+        logger.info('✅ Sequential Tool Workflow Complete', {
+            workflowId,
+            completedTools: Object.keys(results),
+            resultCount: Object.keys(results).length
+        });
+        
         return { success: true, results, strategy: 'sequential' };
     }
 
-    async executeParallel(tools, channelId, results) {
-        // Auto-inject channelId for Discord tools
-        tools.forEach(tool => {
-            if (this.isDiscordTool(tool.name)) {
-                tool.args.channelId = channelId;
+    async executeParallel(tools, channelId, results, workflowId) {
+        logger.info('⚡ Executing Parallel Tool Workflow', {
+            workflowId,
+            toolCount: tools.length,
+            tools: tools.map(t => t.name)
+        });
+        
+        const toolPromises = tools.map(async (toolConfig, index) => {
+            logger.info(`🛠️ Starting Parallel Tool ${index + 1}/${tools.length}`, {
+                workflowId,
+                toolName: toolConfig.name,
+                toolIndex: index + 1,
+                totalTools: tools.length
+            });
+            
+            // Auto-inject channelId for Discord tools
+            if (this.isDiscordTool(toolConfig.name)) {
+                toolConfig.args.channelId = channelId;
+            }
+
+            try {
+                const result = await this.executeTool(toolConfig, workflowId);
+                logger.info(`✅ Parallel Tool ${index + 1}/${tools.length} Completed`, {
+                    workflowId,
+                    toolName: toolConfig.name,
+                    success: result.success,
+                    resultSize: JSON.stringify(result).length
+                });
+                return { toolName: toolConfig.name, result, success: true };
+            } catch (error) {
+                logger.error(`❌ Parallel Tool ${index + 1}/${tools.length} Failed`, {
+                    workflowId,
+                    toolName: toolConfig.name,
+                    error: error.message
+                });
+                return { toolName: toolConfig.name, result: { error: error.message }, success: false };
             }
         });
 
-        const promises = tools.map(tool => this.executeTool(tool));
-        const toolResults = await Promise.allSettled(promises);
-
-        tools.forEach((tool, index) => {
-            const result = toolResults[index];
-            results[tool.name] = result.status === 'fulfilled' ?
-                result.value : { error: result.reason.message };
+        const parallelResults = await Promise.all(toolPromises);
+        
+        // Convert to results object
+        parallelResults.forEach(({ toolName, result }) => {
+            results[toolName] = result;
         });
-
+        
+        logger.info('✅ Parallel Tool Workflow Complete', {
+            workflowId,
+            completedTools: Object.keys(results),
+            resultCount: Object.keys(results).length,
+            successCount: parallelResults.filter(r => r.success).length,
+            failureCount: parallelResults.filter(r => !r.success).length
+        });
+        
         return { success: true, results, strategy: 'parallel' };
     }
 
-    async executeSingle(toolConfig, channelId, results) {
+    async executeSingle(toolConfig, channelId, results, workflowId) {
+        logger.info('🛠️ Executing Single Tool', {
+            workflowId,
+            toolName: toolConfig.name,
+            channelId
+        });
+        
+        // Auto-inject channelId for Discord tools
         if (this.isDiscordTool(toolConfig.name)) {
             toolConfig.args.channelId = channelId;
+            logger.info('🔧 Auto-injected channelId for Discord tool', {
+                workflowId,
+                toolName: toolConfig.name
+            });
         }
 
-        const result = await this.executeTool(toolConfig);
+        const result = await this.executeTool(toolConfig, workflowId);
         results[toolConfig.name] = result;
+        
+        logger.info('✅ Single Tool Execution Complete', {
+            workflowId,
+            toolName: toolConfig.name,
+            success: result.success,
+            resultSize: JSON.stringify(result).length
+        });
+        
         return { success: true, results, strategy: 'single' };
     }
 
-    async executeTool(toolConfig) {
-        this.executionStats.toolCalls++;
-        const tool = this.toolsByName[toolConfig.name];
-
+    async executeTool(toolConfig, workflowId) {
+        const { name, args } = toolConfig;
+        const tool = this.toolsByName?.[name];
+        
         if (!tool) {
-            throw new Error(`Tool '${toolConfig.name}' not found`);
+            logger.error('❌ Tool Not Found', {
+                workflowId,
+                toolName: name,
+                availableTools: Object.keys(this.toolsByName || {})
+            });
+            return { error: `Tool '${name}' not found` };
         }
-
+        
+        logger.info('🛠️ Executing Individual Tool', {
+            workflowId,
+            toolName: name,
+            args: JSON.stringify(args),
+            toolType: tool.constructor?.name || 'unknown'
+        });
+        
         try {
-            const result = await tool.func(toolConfig.args);
-            return typeof result === 'string' ? JSON.parse(result) : result;
+            const startTime = Date.now();
+            const result = await tool.func(args);
+            const executionTime = Date.now() - startTime;
+            
+            logger.info('✅ Individual Tool Execution Success', {
+                workflowId,
+                toolName: name,
+                executionTime: `${executionTime}ms`,
+                resultType: typeof result,
+                resultSize: JSON.stringify(result).length,
+                hasError: result?.error ? true : false
+            });
+            
+            return result;
         } catch (error) {
-            logger.warn(`Tool ${toolConfig.name} failed:`, error.message);
-            return { error: error.message };
+            logger.error('❌ Individual Tool Execution Failed', {
+                workflowId,
+                toolName: name,
+                error: error.message,
+                stack: error.stack,
+                args: JSON.stringify(args)
+            });
+            return { error: error.message, stack: error.stack };
         }
     }
 

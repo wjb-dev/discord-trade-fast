@@ -1,16 +1,19 @@
 'use strict';
 
+const constants = require('../src/config/constants');
+
 /**
- * SentimentAnalysisService interface (no implementation).
+ * SentimentAnalysisClient interface (no implementation).
+ * Use to analyze sentiment from news, social media, etc.
  */
-class SentimentAnalysisService {
+class SentimentAnalysisClient {
     /**
      * @param {string} baseUrl
      * @param {{timeoutMs?:number, apiKey?:string}} [opts]
      */
     constructor(baseUrl, opts = {}) {
         this.baseUrl = baseUrl;
-        this.timeoutMs = opts.timeoutMs ?? 10000;
+        this.timeoutMs = opts.timeoutMs ?? constants.SERVICE_TIMEOUTS.SENTIMENT;
         this.apiKey = opts.apiKey;
     }
 
@@ -53,4 +56,4 @@ class SentimentAnalysisService {
     }
 }
 
-module.exports = { SentimentAnalysisService };
+module.exports = { SentimentAnalysisClient };

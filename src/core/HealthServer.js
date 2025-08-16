@@ -3,6 +3,7 @@ const express = require('express');
 const helmet = require('helmet');
 const compression = require('compression');
 const rateLimit = require('express-rate-limit');
+const constants = require('../config/constants');
 const config = require('../config');
 const logger = require('./Logger');
 
@@ -37,17 +38,15 @@ class HealthServer {
         this.app.use(compression());
 
         // Rate limiting for health endpoints
-        const limiter = rateLimit({
-            windowMs: 1 * 60 * 1000, // 1 minute
+        const healthLimiter = rateLimit({
+            windowMs: constants.TIME.ONE_MINUTE, // 1 minute
             max: 100, // limit each IP to 100 requests per windowMs
-            message: {
-                error: 'Too many requests from this IP, please try again later'
-            },
+            message: 'Too many health check requests from this IP, please try again later.',
             standardHeaders: true,
             legacyHeaders: false,
         });
 
-        this.app.use(limiter);
+        this.app.use(healthLimiter);
 
         // JSON parsing
         this.app.use(express.json({ limit: '1mb' }));
@@ -281,25 +280,52 @@ class HealthServer {
      * @returns {Promise} - Server start promise
      */
     async start() {
+        const startTime = Date.now();
+        
         return new Promise((resolve, reject) => {
             try {
+                logger.info('🏥 Starting health check server...', {
+                    port: this.port,
+                    environment: process.env.NODE_ENV || 'development',
+                    timestamp: new Date().toISOString()
+                });
+                
                 this.server = this.app.listen(this.port, () => {
-                    logger.info(`Health check server running on port ${this.port}`);
-                    logger.info(`Health endpoints available at:`);
-                    logger.info(`  - http://localhost:${this.port}/health`);
-                    logger.info(`  - http://localhost:${this.port}/health/live`);
-                    logger.info(`  - http://localhost:${this.port}/health/ready`);
-                    logger.info(`  - http://localhost:${this.port}/stats`);
+                    const startupTime = Date.now() - startTime;
+                    logger.info('✅ Health check server started successfully', {
+                        port: this.port,
+                        startupTime: `${startupTime}ms`,
+                        timestamp: new Date().toISOString()
+                    });
+                    
+                    logger.info('🔗 Health endpoints available at:', {
+                        health: `http://localhost:${this.port}/health`,
+                        live: `http://localhost:${this.port}/health/live`,
+                        ready: `http://localhost:${this.port}/health/ready`,
+                        stats: `http://localhost:${this.port}/stats`
+                    });
+                    
                     resolve();
                 });
 
                 this.server.on('error', (error) => {
-                    logger.error('Health server error:', error);
+                    logger.error('💥 Health server error', {
+                        error: error.message,
+                        code: error.code,
+                        timestamp: new Date().toISOString()
+                    });
                     reject(error);
                 });
 
             } catch (error) {
-                logger.error('Failed to start health server:', error);
+                const startupTime = Date.now() - startTime;
+                logger.error('💥 Failed to start health server', {
+                    error: error.message,
+                    stack: error.stack,
+                    startupTime: `${startupTime}ms`,
+                    port: this.port,
+                    timestamp: new Date().toISOString()
+                });
                 reject(error);
             }
         });

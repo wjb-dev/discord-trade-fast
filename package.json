@@ -45,6 +45,7 @@
     "@langchain/deepseek": "^0.1.0",
     "@langchain/google-genai": "^0.2.16",
     "@langchain/openai": "^0.6.7",
+    "@supabase/supabase-js": "^2.55.0",
     "axios": "^1.11.0",
     "compression": "^1.8.1",
     "cors": "^2.8.5",

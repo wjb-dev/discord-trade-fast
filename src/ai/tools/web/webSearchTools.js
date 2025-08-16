@@ -2,12 +2,13 @@ const axios = require('axios');
 const { z } = require('zod');
 const { DynamicStructuredTool } = require('@langchain/core/tools');
 const logger = require('../../../core/Logger');
+const constants = require('../../../config/constants');
 
 
 function buildWebSearchTool(opts = {}) {
     const endpoint = (opts.endpoint || process.env.TAVILY_BASE_URL || 'https://api.tavily.com/search').trim();
     const apiKey = (opts.apiKey || process.env.TAVILY_API_KEY || '').trim();
-    const timeout = Number(opts.timeoutMs || 15000);
+    const timeout = Number(opts.timeoutMs || constants.SERVICE_TIMEOUTS.WEB_SEARCH);
     const defaultMaxResults = Number(opts.defaultMaxResults || 5);
 
     const tool = new DynamicStructuredTool({

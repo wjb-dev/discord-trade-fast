@@ -1,16 +1,19 @@
 'use strict';
 
+const constants = require('../src/config/constants');
+
 /**
- * PredictionModelService interface (no implementation).
+ * PredictionClient interface (no implementation).
+ * Use to get ML model predictions for market movements, sentiment, etc.
  */
-class PredictionModelService {
+class PredictionClient {
     /**
      * @param {string} baseUrl
      * @param {{timeoutMs?:number, apiKey?:string}} [opts]
      */
     constructor(baseUrl, opts = {}) {
         this.baseUrl = baseUrl;
-        this.timeoutMs = opts.timeoutMs ?? 15000;
+        this.timeoutMs = opts.timeoutMs ?? constants.SERVICE_TIMEOUTS.PREDICTION;
         this.apiKey = opts.apiKey;
     }
 

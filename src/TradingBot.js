@@ -1,7 +1,13 @@
 const config = require('./config');
 const logger = require('./core/Logger');
+const constants = require('./config/constants');
 const MemoryOptimizer = require('./core/MemoryOptimizer');
 const QueryBatcher = require('./core/QueryBatcher');
+const EnhancedQueryBatcher = require('./core/EnhancedQueryBatcher');
+const QueryPerformanceMonitor = require('./core/QueryPerformanceMonitor');
+const TradingErrorHandler = require('./ai/TradingErrorHandler');
+const TradingUserGuidance = require('./ai/TradingUserGuidance');
+const TradingGracefulDegradation = require('./ai/TradingGracefulDegradation');
 const DiscordClient = require('./discord/DiscordClient');
 const RateLimitManager = require('./core/RateLimitManager');
 const ChatHistoryManager = require('./trading/ChatHistoryManager');
@@ -12,17 +18,33 @@ const TradingEmbedBuilder = require('./discord/EmbedBuilder');
 const MessageHandler = require('./discord/MessageHandler');
 const CommandManager = require('./discord/CommandManager');
 const HealthServer = require('./core/HealthServer');
+const SupabaseService = require('./core/SupabaseService');
 const { MarketDataService } = require('../services/MarketDataService');
+const { EnhancedMarketDataService } = require('../services/EnhancedMarketDataService');
+const MarketDataQualityMonitor = require('../services/MarketDataQualityMonitor');
+const MarketDataFallbackManager = require('../services/MarketDataFallbackManager');
 
 class TradingBot {
     constructor() {
         this.startTime = Date.now();
         this.isReady = false;
 
-        // Initialize market data client
-        this.marketDataClient = new MarketDataService(process.env.MARKET_DATA_SERVICE_URL, {
-            timeoutMs: 10_000,
+        // Initialize enhanced market data services
+        this.marketDataClient = new EnhancedMarketDataService(process.env.MARKET_DATA_SERVICE_URL, {
+            timeoutMs: constants.SERVICE_TIMEOUTS.MARKET_DATA,
             apiKey: process.env.MARKET_DATA_API_KEY,
+            maxRetries: 3,
+            retryDelay: constants.TIME.ONE_SECOND,
+            fallbackEnabled: true
+        });
+        
+        // Initialize market data quality monitoring
+        this.marketDataQualityMonitor = new MarketDataQualityMonitor();
+        
+        // Initialize fallback manager
+        this.fallbackManager = new MarketDataFallbackManager({
+            strategy: 'priority-based',
+            maxFallbackAttempts: 3
         });
 
         // Initialize Discord client wrapper
@@ -34,22 +56,38 @@ class TradingBot {
         this.contextAnalyzer = new ContextAnalyzer();
         this.chatHistoryManager = new ChatHistoryManager();
 
+        // Initialize Supabase service for AI logging
+        this.supabaseService = new SupabaseService();
+        this.supabaseInitialized = false;
+
         // Initialize AI processor with Discord dependencies for tools
         this.aiProcessor = new AIProcessor({
             marketDataClient: this.marketDataClient,
             discordClient: this.discordClient,
             chatHistoryManager: this.chatHistoryManager,
             contextAnalyzer: this.contextAnalyzer,
+            supabaseService: this.supabaseService, // Pass Supabase service for AI logging
             // Add Tavily API key if available
             tavilyApiKey: process.env.TAVILY_API_KEY
         });
-
-        this.queryBatcher = new QueryBatcher(this.aiProcessor, {
-            batchSize: 3,           // Process up to 3 similar queries together
-            batchTimeout: 100,      // Wait up to 100ms for similar queries
-            maxWaitTime: 500,       // Never wait more than 500ms
-            enableBatching: true    // Enable batching by default
+        
+        // Initialize enhanced query batcher for trading optimization
+        this.queryBatcher = new EnhancedQueryBatcher(this.aiProcessor, {
+            batchSize: 5, // Increased for trading patterns
+            batchTimeout: 100, // Faster batching for trading
+            maxWaitTime: 500, // Reduced wait time for trading
+            enableBatching: true,
+            enableTradingOptimizations: true,
+            enableSmartCaching: true
         });
+        
+        // Initialize query performance monitor
+        this.queryPerformanceMonitor = new QueryPerformanceMonitor();
+        
+        // Initialize trading error handling and user guidance
+        this.tradingErrorHandler = new TradingErrorHandler();
+        this.tradingUserGuidance = new TradingUserGuidance();
+        this.tradingGracefulDegradation = new TradingGracefulDegradation();
 
         this.insightsGenerator = new InsightsGenerator(this.aiProcessor, this.contextAnalyzer);
         this.embedBuilder = new TradingEmbedBuilder(this.client);
@@ -93,11 +131,11 @@ class TradingBot {
             this.messageHandler,
             this.commandManager
         ], {
-            checkInterval: 30000,     // Check every 30 seconds
-            heapThreshold: 0.8,       // Optimize at 80% heap usage
-            rssThreshold: 1.5,        // Optimize at 1.5GB RSS
-            forceGCThreshold: 0.9,    // Force GC at 90% heap
-            enableLogging: config.isDevelopment() // Enable detailed logging in dev
+            checkInterval: constants.TIME.THIRTY_SECONDS,
+            heapThreshold: constants.MEMORY.HEAP_WARNING_THRESHOLD,
+            rssThreshold: constants.MEMORY.RSS_WARNING_THRESHOLD,
+            forceGCThreshold: constants.MEMORY.HEAP_CRITICAL_THRESHOLD,
+            enableLogging: config.isDevelopment()
         });
 
         this.phase2Complete = true;
@@ -111,8 +149,6 @@ class TradingBot {
         };
 
         this.memoryOptimizer.startMonitoring();
-
-        logger.info('TradingBot initialized with all components including Discord tools');
     }
 
     /**
@@ -144,9 +180,6 @@ class TradingBot {
      */
     async onClientReady(readyClient) {
         logger.info(`🚀 Enhanced Bot online as ${readyClient.user.tag}`);
-        logger.info(`📊 Active in ${this.client.guilds.cache.size} servers`);
-        logger.info(`👥 Serving ${this.client.users.cache.size} users`);
-        logger.info(`✨ Enhanced features: Context awareness, Brief+Expand, Natural triggers, Discord Tools, Query Batching, Memory Optimization`);
 
         // Deploy slash commands
         await this.commandManager.deployCommands();
@@ -162,7 +195,7 @@ class TradingBot {
         // Test market data connection
         try {
             const testPrice = await this.marketDataClient.getPrice('AAPL');
-            logger.info('✅ Market data service connected', { testPrice: testPrice.price });
+            logger.info('✅ Market data service connected');
         } catch (error) {
             logger.warn('⚠️ Market data service connection failed:', error.message);
         }
@@ -176,15 +209,27 @@ class TradingBot {
         this.startStatsTimer();
 
         this.isReady = true;
-        logger.info('🎉 TradingBot fully initialized with Phase 2 optimizations');
+    }
 
-        // Log initial memory status
-        const memoryStats = this.memoryOptimizer.getStats();
-        logger.info('💾 Memory monitoring active', {
-            currentRSS: memoryStats.currentMemory.rss,
-            heapUsage: memoryStats.currentMemory.heapUsage,
-            monitoring: memoryStats.monitoring
-        });
+    /**
+     * Initialize Supabase service for AI logging
+     */
+    async initializeSupabase() {
+        try {
+            if (this.supabaseService) {
+                await this.supabaseService.testConnection();
+                this.supabaseInitialized = this.supabaseService.isConnected();
+                
+                if (this.supabaseInitialized) {
+                    logger.info('✅ Supabase service initialized successfully');
+                } else {
+                    logger.warn('⚠️ Supabase service connection failed');
+                }
+            }
+        } catch (error) {
+            logger.warn('⚠️ Supabase service initialization failed:', error.message);
+            this.supabaseInitialized = false;
+        }
     }
 
     /**
@@ -193,16 +238,22 @@ class TradingBot {
      */
     async start() {
         try {
-            logger.info('🚀 Starting TradingBot...');
-
             // Validate configuration
             this.validateConfiguration();
 
+            // Initialize Supabase service
+            await this.initializeSupabase();
+
             // Start Discord client using wrapper
             await this.discordClient.start();
+            logger.info('✅ Discord client started successfully');
 
         } catch (error) {
-            logger.error('Failed to start bot:', error);
+            logger.error('💥 Failed to start Enhanced TradingBot', {
+                error: error.message,
+                stack: error.stack,
+                environment: process.env.NODE_ENV || 'development'
+            });
             throw error;
         }
     }
@@ -226,6 +277,11 @@ class TradingBot {
             // Stop QueryBatcher to process remaining queries
             if (this.queryBatcher) {
                 await this.queryBatcher.shutdown();
+            }
+
+            // Stop Supabase service
+            if (this.supabaseService && this.supabaseInitialized) {
+                await this.supabaseService.shutdown();
             }
 
             // Stop health server
@@ -274,7 +330,7 @@ class TradingBot {
             throw new Error('AI API key is required');
         }
 
-        logger.info('✅ Configuration validation passed');
+
     }
 
     /**

@@ -1,17 +1,15 @@
 // src/trading/InsightsGenerator.js
-const config = require('../config');
 const logger = require('../core/Logger');
+const constants = require('../config/constants');
 
 class InsightsGenerator {
     constructor(aiProcessor, contextAnalyzer) {
         this.aiProcessor = aiProcessor;
         this.contextAnalyzer = contextAnalyzer;
-        this.insightsConfig = config.getInsightsConfig();
-        this.chatConfig = config.getChatConfig();
+        this.cacheTimeout = constants.CACHE_TTL.INSIGHTS; // 5 minutes
 
         // Cache for generated insights
         this.insightsCache = new Map();
-        this.cacheTimeout = 300000; // 5 minutes
 
         // Statistics tracking
         this.insightsGenerated = 0;

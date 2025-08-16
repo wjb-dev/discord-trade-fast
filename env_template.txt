@@ -1,0 +1,40 @@
+# Copy this to .env file and fill in your values
+
+# Discord Bot Configuration
+DISCORD_TOKEN=your_discord_token_here
+CLIENT_ID=your_client_id_here
+GUILD_ID=your_guild_id_here
+
+# AI Configuration
+OPENAI_API_KEY=your_openai_api_key_here
+TAVILY_API_KEY=your_tavily_api_key_here
+
+# Market Data Service
+MARKET_DATA_SERVICE_URL=https://your-market-data-service.com
+MARKET_DATA_API_KEY=your_market_data_api_key_here
+
+# Supabase Configuration for AI Logging
+SUPABASE_URL=https://your-project.supabase.co
+SUPABASE_ANON_KEY=your_supabase_anon_key_here
+SUPABASE_SERVICE_ROLE_KEY=your_supabase_service_role_key_here
+
+# AI Logging Configuration
+ENABLE_SUPABASE_LOGGING=true
+SUPABASE_BATCH_SIZE=10
+SUPABASE_BATCH_TIMEOUT=5000
+SUPABASE_RETENTION_DAYS=30
+
+# Performance Configuration
+SUPABASE_MAX_POOL_SIZE=10
+SUPABASE_CONNECTION_TIMEOUT=5000
+SUPABASE_QUERY_TIMEOUT=30000
+
+# Feature Flags
+SUPABASE_ENABLE_RLS=true
+SUPABASE_ENABLE_REALTIME=true
+SUPABASE_ENABLE_PARTITIONING=false
+SUPABASE_ENABLE_MATERIALIZED_VIEWS=true
+
+# App Configuration
+NODE_ENV=development
+PORT=3000

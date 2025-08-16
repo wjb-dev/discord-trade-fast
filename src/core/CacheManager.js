@@ -1,4 +1,5 @@
 // src/core/CacheManager.js
+const constants = require('../config/constants');
 const logger = require('./Logger');
 
 class CacheManager {
@@ -34,7 +35,7 @@ class CacheManager {
         if (this.hotCache.has(key)) {
             this.stats.hits.hot++;
             const cached = this.hotCache.get(key);
-            if (this.isValid(cached, 30000)) { // 30 seconds
+            if (this.isValid(cached, constants.CACHE_TTL.PRICE_DATA)) { // 30 seconds
                 return cached.data;
             }
             this.hotCache.delete(key);
@@ -44,7 +45,7 @@ class CacheManager {
         if (type !== 'hot' && this.warmCache.has(key)) {
             this.stats.hits.warm++;
             const cached = this.warmCache.get(key);
-            if (this.isValid(cached, 300000)) { // 5 minutes
+            if (this.isValid(cached, constants.CACHE_TTL.INSIGHTS)) { // 5 minutes
                 // Promote to hot cache
                 this.hotCache.set(key, cached);
                 return cached.data;
@@ -56,7 +57,7 @@ class CacheManager {
         if (type === 'cold' && this.coldCache.has(key)) {
             this.stats.hits.cold++;
             const cached = this.coldCache.get(key);
-            if (this.isValid(cached, 1800000)) { // 30 minutes
+            if (this.isValid(cached, constants.TIME.THIRTY_MINUTES)) { // 30 minutes
                 return cached.data;
             }
             this.coldCache.delete(key);
@@ -100,7 +101,7 @@ class CacheManager {
         const toolKey = `tool:${toolName}:${this.hashContext(args)}`;
         const ttl = this.getToolCacheTTL(toolName);
 
-        this.set(toolKey, result, ttl > 300000 ? 'cold' : 'warm');
+        this.set(toolKey, result, ttl > constants.CACHE_TTL.INSIGHTS ? 'cold' : 'warm');
     }
 
     /**
@@ -110,18 +111,18 @@ class CacheManager {
         const toolKey = `tool:${toolName}:${this.hashContext(args)}`;
         const ttl = this.getToolCacheTTL(toolName);
 
-        return this.get(toolKey, ttl > 300000 ? 'cold' : 'warm');
+        return this.get(toolKey, ttl > constants.CACHE_TTL.INSIGHTS ? 'cold' : 'warm');
     }
 
     getToolCacheTTL(toolName) {
         const ttls = {
-            'get_price': 30000,           // 30 seconds
-            'get_comprehensive_data': 60000, // 1 minute
-            'web_search': 300000,         // 5 minutes
-            'get_chat_history': 30000,    // 30 seconds
-            'get_channel_context': 60000, // 1 minute
+            'get_price': constants.CACHE_TTL.PRICE_DATA,           // 30 seconds
+            'get_comprehensive_data': constants.TIME.ONE_MINUTE,   // 1 minute
+            'web_search': constants.CACHE_TTL.WEB_SEARCH,         // 5 minutes
+            'get_chat_history': constants.CACHE_TTL.CHAT_HISTORY, // 30 seconds
+            'get_channel_context': constants.TIME.ONE_MINUTE,     // 1 minute
         };
-        return ttls[toolName] || 300000; // 5 minute default
+        return ttls[toolName] || constants.CACHE_TTL.INSIGHTS; // 5 minute default
     }
 
     isValid(cached, maxAge) {
@@ -160,7 +161,7 @@ class CacheManager {
     startCleanupTimer() {
         setInterval(() => {
             this.cleanup();
-        }, 60000); // Every minute
+        }, constants.TIME.ONE_MINUTE); // Every minute
     }
 
     cleanup() {
@@ -169,7 +170,7 @@ class CacheManager {
 
         // Clean hot cache (30 seconds)
         for (const [key, value] of this.hotCache.entries()) {
-            if (now - value.timestamp > 30000) {
+            if (now - value.timestamp > constants.CACHE_TTL.PRICE_DATA) {
                 this.hotCache.delete(key);
                 cleaned++;
             }
@@ -177,7 +178,7 @@ class CacheManager {
 
         // Clean warm cache (5 minutes)
         for (const [key, value] of this.warmCache.entries()) {
-            if (now - value.timestamp > 300000) {
+            if (now - value.timestamp > constants.CACHE_TTL.INSIGHTS) {
                 this.warmCache.delete(key);
                 cleaned++;
             }
@@ -185,7 +186,7 @@ class CacheManager {
 
         // Clean cold cache (30 minutes)
         for (const [key, value] of this.coldCache.entries()) {
-            if (now - value.timestamp > 1800000) {
+            if (now - value.timestamp > constants.TIME.THIRTY_MINUTES) {
                 this.coldCache.delete(key);
                 cleaned++;
             }

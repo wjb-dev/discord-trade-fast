@@ -1,5 +1,6 @@
 // src/config/index.js
 const path = require('path');
+const constants = require('./constants');
 require('dotenv').config();
 
 class ConfigManager {
@@ -18,7 +19,7 @@ class ConfigManager {
                 prefix: process.env.BOT_PREFIX || '!',
                 allowedChannels: this.parseArray(process.env.ALLOWED_CHANNELS),
                 adminRoles: this.parseArray(process.env.ADMIN_ROLES),
-                maxResponseLength: 2000
+                maxResponseLength: constants.DISCORD.MAX_RESPONSE_LENGTH
             },
 
             // AI Configuration
@@ -28,7 +29,7 @@ class ConfigManager {
                 maxOutputTokens: 2048,
                 temperature: 0.7,
                 maxRetries: 3,
-                timeout: 30000
+                timeout: constants.SERVICE_TIMEOUTS.AI_MODEL
             },
             deepseek: {
                 apiKey: process.env.DEEPSEEK_API_KEY,
@@ -38,19 +39,19 @@ class ConfigManager {
                 configuration: {
                     baseURL: process.env.DEEPSEEK_BASE_URL || "https://api.deepseek.com/v1"
                 },
-                timeout: 30000,
+                timeout: constants.SERVICE_TIMEOUTS.AI_MODEL,
             },
 
             // Rate Limiting
             rateLimiting: {
-                cooldownTime: 3000, // 3 seconds
-                maxRequestsPerMinute: 10
+                cooldownTime: constants.RATE_LIMITS.COOLDOWN_TIME,
+                maxRequestsPerMinute: constants.RATE_LIMITS.MAX_REQUESTS_PER_MINUTE
             },
 
             // Chat Features
             chat: {
                 maxHistoryPerChannel: 50,
-                expandableResponseTTL: 300000, // 5 minutes
+                expandableResponseTTL: constants.CACHE_TTL.EXPANDABLE_RESPONSES,
                 insightChance: 0.05, // 5% chance for periodic insights
                 contextLookback: 10 // Messages to analyze for context
             },
@@ -58,7 +59,7 @@ class ConfigManager {
             // Insights Feature
             insights: {
                 roles: this.parseArray(process.env.INSIGHTS_ROLES || process.env.ADMIN_ROLES),
-                maxMessages: parseInt(process.env.MAX_INSIGHTS_MESSAGES) || 200,
+                maxMessages: parseInt(process.env.MAX_INSIGHTS_MESSAGES) || constants.DISCORD.MAX_INSIGHTS_MESSAGES,
                 minPermission: process.env.INSIGHTS_MIN_PERMISSION || 'ManageMessages'
             },
 
@@ -98,11 +99,17 @@ class ConfigManager {
 
         // Validate numeric values
         if (this.config.chat.maxHistoryPerChannel < 1) {
-            throw new Error('maxHistoryPerChannel must be greater than 0');
+            throw new Error('maxHistoryPerChannel must be at least 1');
         }
 
-        if (this.config.insights.maxMessages < 1 || this.config.insights.maxMessages > 1000) {
-            throw new Error('maxMessages must be between 1 and 1000');
+        if (this.config.insights.maxMessages < constants.VALIDATION.MIN_MESSAGES || 
+            this.config.insights.maxMessages > constants.VALIDATION.MAX_MESSAGES) {
+            throw new Error(`maxMessages must be between ${constants.VALIDATION.MIN_MESSAGES} and ${constants.VALIDATION.MAX_MESSAGES}`);
+        }
+
+        if (this.config.rateLimiting.cooldownTime < constants.VALIDATION.MIN_COOLDOWN || 
+            this.config.rateLimiting.cooldownTime > constants.VALIDATION.MAX_COOLDOWN) {
+            throw new Error(`cooldownTime must be between ${constants.VALIDATION.MIN_COOLDOWN} and ${constants.VALIDATION.MAX_COOLDOWN}`);
         }
     }
 
