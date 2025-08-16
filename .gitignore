@@ -196,3 +196,4 @@ newrelic_agent.log
 # Security scanner results
 .snyk
 .vercel
+.env
